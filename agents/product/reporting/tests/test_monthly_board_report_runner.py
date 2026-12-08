@@ -438,3 +438,17 @@ def test_send_with_mail_app_reports_timeout_as_unconfirmed(
 
     assert runner.send_with_mail_app("Subject", "Body") is False
     assert "not marking this monthly report as sent" in capsys.readouterr().err
+
+
+def test_git_utc_z_dates_work_with_system_python(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = load_runner()
+    window = runner.report_window(date(2026, 7, 31), None)
+    spec = runner.RepoSpec("Product", tmp_path)
+    monkeypatch.setattr(runner, "run_git", lambda *_: "abc123\x1f2026-07-12T10:00:00Z\x1fExample")
+    assert runner.collect_commits(spec, window)[0].committed_at == datetime(
+        2026, 7, 12, 10, tzinfo=UTC
+    )
+    monkeypatch.setattr(runner, "run_git", lambda *_: "2026-07-12T10:00:00Z v1.0.0")
+    assert runner.collect_releases(spec, window) == ["v1.0.0"]

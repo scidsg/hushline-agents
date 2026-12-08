@@ -487,6 +487,7 @@ def test_launchd_and_tailscale_assets_keep_backend_private() -> None:
 
     assert "run_runner_dashboard.sh" in plist
     assert "<key>KeepAlive</key>" in plist
+    assert "$HOME/.local/hushline-runtime/bin:" in run_script
     assert "resolve_runner_dashboard_host" in run_script
     assert '--host "127.0.0.1"' in run_script
     assert '--host "$HOST"' in run_script
