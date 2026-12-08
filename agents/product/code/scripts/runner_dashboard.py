@@ -12,7 +12,7 @@ import sys
 import threading
 from collections import Counter
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, date, datetime, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -37,7 +37,7 @@ TAILSCALE_IPV4_NETWORK = ipaddress.ip_network("100.64.0.0/10")
 
 DATE_RE = re.compile(r"(?P<date>20\d{2}-\d{2}-\d{2})")
 STATE_RE = re.compile(r"^\s*state = (?P<state>[a-z-]+)\s*$", re.MULTILINE)
-EXIT_CODE_RE = re.compile(r"^\s*last exit code = (?P<code>-?\d+)\s*$", re.MULTILINE)
+EXIT_CODE_RE = re.compile(r"^\s*last exit code = (?P<code>-?\d+)(?::[^\r\n]*)?\s*$", re.MULTILINE)
 RUN_COUNT_RE = re.compile(r"^\s*runs = (?P<count>\d+)\s*$", re.MULTILINE)
 
 START_RE = re.compile(r"\b(starting|resuming|checking|running)\b", re.IGNORECASE)
@@ -116,13 +116,13 @@ def default_repo_dir() -> Path:
 
 def runner_specs(repo_dir: Path, home_dir: Path) -> tuple[RunnerSpec, ...]:
     logs = repo_dir / "logs"
-    return (
+    specs = (
         RunnerSpec(
             "code",
             "Code agent",
             "Engineering",
             "org.scidsg.hushline-code-agent",
-            "Every 10 minutes (paused by policy)",
+            "Every 10 minutes",
             (home_dir / ".codex/logs/hushline-code-agent.log",),
         ),
         RunnerSpec(
@@ -197,6 +197,17 @@ def runner_specs(repo_dir: Path, home_dir: Path) -> tuple[RunnerSpec, ...]:
             ),
         ),
     )
+
+    runtime_logs = home_dir / ".local/state/hushline-headless"
+    result = []
+    for spec in specs:
+        paths = tuple(
+            runtime_logs / f"{spec.label}.{suffix}.log" for suffix in ("stdout", "stderr")
+        )
+        result.append(
+            replace(spec, log_paths=paths) if any(path.is_file() for path in paths) else spec
+        )
+    return tuple(result)
 
 
 def read_tail(path: Path, max_bytes: int = MAX_LOG_TAIL_BYTES) -> str:
@@ -280,15 +291,21 @@ def runner_status(spec: RunnerSpec, launchctl_reader: LaunchctlReader) -> dict[s
     elif launchd.exit_code == 0:
         status = "healthy"
         action = "Last action succeeded"
+    elif launchd.runs == 0:
+        status = "warning"
+        action = "Awaiting first run since service load; historical logs are not current status"
     elif launchd.exit_code is None and logs.status == "failed":
         status = "failed"
         action = "Last action failed"
     elif logs.status == "started":
         status = "warning"
         action = "Completion not observed"
-    else:
+    elif logs.status == "succeeded":
         status = "healthy"
-        action = "Last action succeeded"
+        action = "Last logged action succeeded"
+    else:
+        status = "warning"
+        action = "No completed action observed"
     return {
         "key": spec.key,
         "name": spec.name,

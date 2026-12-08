@@ -1111,6 +1111,8 @@ initialize_run_state() {{ :; }}
 cleanup() {{ :; }}
 acquire_runner_lock() {{ :; }}
 assert_runner_can_take_checkout() {{ :; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
+wait_for_codex_status_credit_window() {{ :; }}
 require_cmd() {{ :; }}
 require_positive_integer() {{ :; }}
 require_non_negative_integer() {{ :; }}
@@ -2073,6 +2075,8 @@ initialize_run_state() {{ :; }}
 cleanup() {{ :; }}
 acquire_runner_lock() {{ :; }}
 assert_runner_can_take_checkout() {{ :; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
+wait_for_codex_status_credit_window() {{ :; }}
 require_cmd() {{ :; }}
 require_positive_integer() {{ :; }}
 require_non_negative_integer() {{ :; }}
@@ -2232,6 +2236,8 @@ run_step() {{
   shift
   "$@"
 }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
+wait_for_codex_status_credit_window() {{ :; }}
 configure_bot_git_identity() {{ :; }}
 set_issue_project_status() {{ :; }}
 resolve_issue_parent_epic() {{ :; }}
@@ -3273,6 +3279,8 @@ find_open_pr_for_head_branch() {{
       '{{"number":1742,"url":"https://github.com/scidsg/hushline/pull/1742","title":"#1735 Epic"}}'
   fi
 }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
+wait_for_codex_status_credit_window() {{ :; }}
 configure_bot_git_identity() {{ :; }}
 set_issue_project_status() {{
   printf 'mock-status:%s:%s\\n' "$1" "$2" >> {shlex.quote(str(call_log))}
@@ -3311,6 +3319,8 @@ initialize_run_state() {{ :; }}
 cleanup() {{ :; }}
 acquire_runner_lock() {{ :; }}
 assert_runner_can_take_checkout() {{ :; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
+wait_for_codex_status_credit_window() {{ :; }}
 require_cmd() {{ :; }}
 require_positive_integer() {{ :; }}
 require_non_negative_integer() {{ :; }}

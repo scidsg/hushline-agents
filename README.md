@@ -16,7 +16,8 @@ in their owning repositories.
 - `agents/product/code/`: Hush Line issue runner, authenticated Mail command agent,
   bootstrap helper, log sanitizer, private Hush Line-branded operations dashboard,
   code-agent policy, operations docs, and tests.
-- `agents/product/reporting/`: weekly local runner reporting script and tests.
+- `agents/product/reporting/`: weekly local runner reporting, monthly board reporting,
+  launchd templates, and tests.
 - `agents/social/`: social agent package, launchd wrappers, Node planners/publishers,
   templates, assets, docs, tests, and LaunchAgent/LaunchDaemon templates.
 - `agents/sales/`: outbound sales contact and inbound lead-screening agents, launchd
@@ -54,6 +55,10 @@ make test
 - Runtime logs are stored under `logs/` and ignored by Git.
 - The weekly brief runner requires `HUSHLINE_WEEKLY_AGENT_REPORT_FROM` and
   `HUSHLINE_WEEKLY_AGENT_REPORT_TO`.
+- The monthly board report runner sends from `admin@hushline.app` to
+  `glenn@hushline.app` by default. Override the recipient with
+  `HUSHLINE_MONTHLY_BOARD_REPORT_TO`; local idempotency state is stored under ignored
+  `logs/monthly-board-reports/`.
 - The local mail command agent accepts aligned DKIM- and DMARC-authenticated Inbox mail
   from `glenn@hushline.app` addressed to `agent@hushline.app`. It also accepts the exact
   same identities from the agent account's Sent mailbox for same-account Proton delivery;
