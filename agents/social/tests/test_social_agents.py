@@ -157,6 +157,18 @@ def test_post_agent_wrappers_pin_run_date_before_random_wait() -> None:
         assert 'if [[ -n "$RUN_DATE" ]]; then' in script
 
 
+def test_social_codex_commands_use_supported_workspace_sandbox_flags() -> None:
+    for script_name, sandbox in [
+        ("agent_daily_social_planner.sh", "workspace-write"),
+        ("render-verified-user-post.js", "read-only"),
+    ]:
+        script = (SOCIAL_AGENT_ROOT / "scripts" / script_name).read_text(encoding="utf-8")
+
+        assert "--sandbox" in script
+        assert sandbox in script
+        assert "--full-auto" not in script
+
+
 def test_post_agent_wrappers_publish_optional_secondary_platforms_after_linkedin() -> None:
     for script_name in [
         "run_whistleblower_news_post_agent_launchd.sh",
@@ -281,7 +293,7 @@ def test_sales_contact_agent_plist_runs_every_15_minutes_for_timezone_gate() -> 
         )
 
 
-def test_runner_dashboard_launchd_template_runs_dashboard_at_aqua_login() -> None:
+def test_runner_dashboard_launchd_template_runs_web_service_at_aqua_login() -> None:
     plist_path = RUNNER_PLIST_DIR / "com.hushline.runner-dashboard.plist"
     validate_plist_path(plist_path)
 

@@ -623,6 +623,11 @@ def test_delivery_sends_summary_and_original_as_one_forwarded_message(
     assert "set deliveryMessage to make new outgoing message" in script
     assert '"Begin forwarded message:"' in script
     assert "source of sourceMessage as text" in script
+    assert script.index("set originalFile to POSIX file originalMessagePath") < script.index(
+        'tell application "Mail"'
+    )
+    assert "set originalFileAlias to originalFile as alias" in script
+    assert "file name:originalFileAlias" in script
     assert "make new attachment" in script
     assert "serializedBody does not contain messageBody" in script
     assert script.count("        send deliveryMessage\n") == 1
