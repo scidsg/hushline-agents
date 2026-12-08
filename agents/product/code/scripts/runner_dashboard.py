@@ -13,7 +13,7 @@ import threading
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import UTC, date, datetime, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -34,7 +34,6 @@ MAX_PORT = 65_535
 PORT_ENV = "HUSHLINE_RUNNER_DASHBOARD_PORT"
 OUTBOUND_SALES_SENDER = "sales@hushline.app"
 TAILSCALE_IPV4_NETWORK = ipaddress.ip_network("100.64.0.0/10")
-UTC = timezone.utc  # noqa: UP017 -- launchd uses macOS system Python 3.9.
 
 DATE_RE = re.compile(r"(?P<date>20\d{2}-\d{2}-\d{2})")
 STATE_RE = re.compile(r"^\s*state = (?P<state>[a-z-]+)\s*$", re.MULTILINE)
@@ -851,7 +850,7 @@ def serve_hosts(
         )
         for server in servers
     ]
-    for host, thread in zip(unique_hosts, threads):
+    for host, thread in zip(unique_hosts, threads, strict=True):
         thread.start()
         print(f"Hush Line agent dashboard listening on http://{host}:{port}", flush=True)
     try:

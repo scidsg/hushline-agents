@@ -563,6 +563,7 @@ function buildCooldownPolicy(overrides = {}) {
 function parseArgs(argv) {
   const args = {
     allowCooldownOverride: false,
+    allowWeekend: false,
     archiveKey: null,
     candidateCount: 12,
     conceptKeyCooldownPosts: null,
@@ -607,6 +608,8 @@ function parseArgs(argv) {
       index += 1;
     } else if (value === "--allow-cooldown-override") {
       args.allowCooldownOverride = true;
+    } else if (value === "--allow-weekend") {
+      args.allowWeekend = true;
     } else if (value === "--no-render") {
       args.noRender = true;
     } else if (value === "--help" || value === "-h") {
@@ -659,6 +662,7 @@ function printHelp() {
       "  node scripts/plan-day.js --date 2026-03-19 --candidate-count 12",
       "  node scripts/plan-day.js --date 2026-03-19 --archive-key 2026-03-19-1",
       "  node scripts/plan-day.js --date 2026-03-19 --topic-family-cooldown-posts 5",
+      "  node scripts/plan-day.js --date 2026-03-21 --allow-weekend",
       "",
       "Behavior:",
       "  - Reads audience context from Hush Line docs and ../hushline/AGENTS.md",
@@ -1675,6 +1679,50 @@ function filterCandidatesForSaturatedTopics(candidates, archiveHistory, plannedD
   return allowed;
 }
 
+function selectFreshScreenshotCandidates(candidates, archiveHistory, plannedDate, archiveKey) {
+  const filterPool = (pool, options = {}) => {
+    const weekEligible = filterCandidatesForWeeklyCaps(
+      pool,
+      archiveHistory,
+      plannedDate,
+      options,
+    );
+    return filterCandidatesForSaturatedTopics(
+      weekEligible,
+      archiveHistory,
+      plannedDate,
+      options,
+    );
+  };
+  const rotatedCandidates = filterCandidatesForArchiveHistory(
+    candidates,
+    archiveHistory,
+    { currentArchiveKey: archiveKey },
+  );
+  const rotatedEligible = filterPool(rotatedCandidates, { allowEmpty: true });
+
+  if (rotatedEligible.length > 0) {
+    return {
+      candidates: rotatedEligible,
+      expanded_rotation: false,
+    };
+  }
+
+  const expandedCandidates = filterCandidatesForArchiveHistory(
+    candidates,
+    archiveHistory,
+    {
+      currentArchiveKey: archiveKey,
+      includeUsedIdentities: true,
+    },
+  );
+
+  return {
+    candidates: filterPool(expandedCandidates),
+    expanded_rotation: true,
+  };
+}
+
 function candidateCooldownViolations(candidate, archiveHistory, cooldownPolicy = DEFAULT_COOLDOWN_POLICY) {
   const normalized = {
     ...candidate,
@@ -2525,7 +2573,7 @@ async function renderDailyPlan(plan, archiveKey = plan.date) {
 }
 
 async function planDay(args) {
-  if (isWeekendDate(args.date)) {
+  if (isWeekendDate(args.date) && !args.allowWeekend) {
     throw new Error(`Weekend dates are excluded from the daily planner: ${args.date} (${getWeekdayLabel(args.date)}).`);
   }
 
@@ -2577,6 +2625,7 @@ module.exports = {
   scoreEditorialCritic,
   semanticPremiseSimilarity,
   selectCandidateShortlist,
+  selectFreshScreenshotCandidates,
   summarizeScreenshotRotation,
   validatePlan,
 };

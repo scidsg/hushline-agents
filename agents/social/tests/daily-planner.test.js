@@ -28,6 +28,7 @@ const {
   scoreEditorialCritic,
   semanticPremiseSimilarity,
   selectCandidateShortlist,
+  selectFreshScreenshotCandidates,
   summarizeScreenshotRotation,
   validatePlan,
 } = require("../scripts/lib/daily-planner");
@@ -166,6 +167,12 @@ test("parseArgs accepts explicit cooldown windows and override", () => {
     hook_posts: 14,
     topic_family_posts: 7,
   });
+});
+
+test("parseArgs accepts an explicit weekend override", () => {
+  const args = parseArgs(["--date", "2026-03-21", "--allow-weekend"]);
+
+  assert.equal(args.allowWeekend, true);
 });
 
 test("parseArgs rejects archive keys outside the requested planned date", () => {
@@ -946,6 +953,50 @@ test("filterCandidatesForArchiveHistory treats repeats before the current cycle 
   assert.deepEqual(
     filtered.map((candidate) => candidate.content_key),
     ["auth-artvandelay-settings-encryption"],
+  );
+});
+
+test("selectFreshScreenshotCandidates expands rotation before accepting a saturated topic", () => {
+  const archiveHistory = [
+    {
+      archive_key: "2026-08-08",
+      content_key: "auth-newman-conversation-thread",
+      screenshot_file: "newman/auth-newman-conversation-thread-desktop-light-fold.png",
+      topic_family: "conversation-thread",
+    },
+    {
+      archive_key: "2026-08-07",
+      content_key: "auth-artvandelay-settings-notifications",
+      screenshot_file: "artvandelay/auth-artvandelay-settings-notifications-mobile-light-fold.png",
+      topic_family: "notifications",
+    },
+  ];
+  const selection = selectFreshScreenshotCandidates(
+    [
+      {
+        audience_scope: "recipient-shared",
+        content_key: "auth-artvandelay-conversation-thread",
+        file: "artvandelay/auth-artvandelay-conversation-thread-desktop-light-fold.png",
+        theme: "light",
+        topic_family: "conversation-thread",
+      },
+      {
+        audience_scope: "recipient-shared",
+        content_key: "auth-artvandelay-settings-notifications",
+        file: "artvandelay/auth-artvandelay-settings-notifications-mobile-light-fold.png",
+        theme: "light",
+        topic_family: "notifications",
+      },
+    ],
+    archiveHistory,
+    "2026-08-11",
+    "2026-08-11",
+  );
+
+  assert.equal(selection.expanded_rotation, true);
+  assert.deepEqual(
+    selection.candidates.map((candidate) => candidate.content_key),
+    ["auth-artvandelay-settings-notifications"],
   );
 });
 

@@ -13,9 +13,9 @@ in their owning repositories.
 
 - `agents/`: all agent roles, operating instructions, scripts, tests, docs, and deploy
   templates owned by this repository.
-- `agents/product/code/`: Hush Line issue runner, bootstrap helper, log sanitizer,
-  private Hush Line-branded operations dashboard, code-agent policy, operations docs,
-  and tests.
+- `agents/product/code/`: Hush Line issue runner, authenticated Mail command agent,
+  bootstrap helper, log sanitizer, private Hush Line-branded operations dashboard,
+  code-agent policy, operations docs, and tests.
 - `agents/product/reporting/`: weekly local runner reporting, monthly board reporting,
   launchd templates, and tests.
 - `agents/social/`: social agent package, launchd wrappers, Node planners/publishers,
@@ -59,6 +59,12 @@ make test
   `glenn@hushline.app` by default. Override the recipient with
   `HUSHLINE_MONTHLY_BOARD_REPORT_TO`; local idempotency state is stored under ignored
   `logs/monthly-board-reports/`.
+- The local mail command agent accepts aligned DKIM- and DMARC-authenticated Inbox mail
+  from `glenn@hushline.app` addressed to `agent@hushline.app`. It also accepts the exact
+  same identities from the agent account's Sent mailbox for same-account Proton delivery;
+  no other mailbox receives that local exception. It replies only from the agent address
+  to Glenn. Its five-minute GUI LaunchAgent is installed explicitly, and separate Inbox
+  and Sent cursors prevent historical messages from being executed.
 - The sales contact agent refuses to send unless `HUSHLINE_SALES_AGENT_FROM` is
   exactly `sales@hushline.app`.
 - Agent-authored product changes always require human review.

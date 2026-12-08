@@ -47,11 +47,9 @@ def test_social_launchd_templates_pass_social_repo_dir_and_logs() -> None:
 
         assert env["HUSHLINE_SOCIAL_REPO_DIR"] == "__SOCIAL_REPO_DIR__"
         assert env["HUSHLINE_SOCIAL_ENV_FILE"] == "__ENV_FILE__"
-        assert (
-            env["HUSHLINE_SOCIAL_COMBINED_LOG_FILE"] == "__REPO_DIR__/logs/social/social-daily.log"
-        )
-        assert plist["StandardOutPath"].startswith("__REPO_DIR__/logs/social/")
-        assert plist["StandardErrorPath"].startswith("__REPO_DIR__/logs/social/")
+        assert env["HUSHLINE_SOCIAL_COMBINED_LOG_FILE"] == "__SOCIAL_LOG_DIR__/social-daily.log"
+        assert plist["StandardOutPath"].startswith("__SOCIAL_LOG_DIR__/")
+        assert plist["StandardErrorPath"].startswith("__SOCIAL_LOG_DIR__/")
 
 
 def test_social_launchd_templates_use_named_post_agents() -> None:
@@ -123,6 +121,30 @@ def test_post_agent_wrappers_randomize_publish_window() -> None:
         assert "sleep_until_post_window_target" in script
 
 
+def test_post_agent_wrappers_serialize_clean_runs_after_random_wait() -> None:
+    for script_name in [
+        "run_whistleblower_news_post_agent_launchd.sh",
+        "run_hushline_feature_post_agent_launchd.sh",
+        "run_hushline_verified_user_post_agent_launchd.sh",
+    ]:
+        script = (SOCIAL_AGENT_ROOT / "scripts" / script_name).read_text(encoding="utf-8")
+
+        assert (
+            'source "$AGENTS_REPO_DIR/agents/social/scripts/lib/social-repo-run-lock.sh"' in script
+        )
+        assert "with_social_repo_run_lock" in script
+        assert script.rindex("sleep_until_post_window_target") < script.rindex(
+            "with_social_repo_run_lock"
+        )
+
+        run_agent = script[
+            script.index("run_agent() {") : script.index("\n}\n", script.index("run_agent() {"))
+        ]
+        assert "update_" in run_agent
+        assert run_agent.index("update_") < run_agent.index("plan_post")
+        assert run_agent.index("plan_post") < run_agent.index("publish_post")
+
+
 def test_post_agent_wrappers_pin_run_date_before_random_wait() -> None:
     for script_name in [
         "run_whistleblower_news_post_agent_launchd.sh",
@@ -136,14 +158,14 @@ def test_post_agent_wrappers_pin_run_date_before_random_wait() -> None:
 
 
 def test_social_codex_commands_use_supported_workspace_sandbox_flags() -> None:
-    for script_name in [
-        "agent_daily_social_planner.sh",
-        "render-verified-user-post.js",
+    for script_name, sandbox in [
+        ("agent_daily_social_planner.sh", "workspace-write"),
+        ("render-verified-user-post.js", "read-only"),
     ]:
         script = (SOCIAL_AGENT_ROOT / "scripts" / script_name).read_text(encoding="utf-8")
 
         assert "--sandbox" in script
-        assert "workspace-write" in script
+        assert sandbox in script
         assert "--full-auto" not in script
 
 

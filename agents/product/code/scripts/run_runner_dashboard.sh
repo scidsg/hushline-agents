@@ -10,7 +10,7 @@ source "$SCRIPT_DIR/lib/runner-dashboard-network.sh"
 export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 HOST="$(resolve_runner_dashboard_host)"
 
-exec /usr/bin/python3 \
+exec python3 \
   "$AGENTS_REPO_DIR/agents/product/code/scripts/runner_dashboard.py" \
   --host "127.0.0.1" \
   --host "$HOST" \

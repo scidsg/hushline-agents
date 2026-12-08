@@ -7,11 +7,16 @@ import subprocess
 import tempfile
 from pathlib import Path
 
+import pytest
+
 ROOT = Path(__file__).resolve().parents[4]
 RUNNER_SCRIPT = ROOT / "agents" / "product" / "code" / "scripts" / "code_agent.sh"
 
 
 def _run_bash(script: str) -> subprocess.CompletedProcess[str]:
+    # Existing cases exercise the supported one-slot mode; two-slot integration has
+    # dedicated tests and explicitly overrides this value in the script itself.
+    script = "export HUSHLINE_DAILY_MAX_INFLIGHT=1\n" + script
     with tempfile.TemporaryDirectory(prefix="hushline-test-gh-") as directory:
         isolated = Path(directory)
         marker = isolated / "unmocked-call"
@@ -39,6 +44,17 @@ def _run_bash(script: str) -> subprocess.CompletedProcess[str]:
         return result
 
 
+def test_shell_harness_blocks_unmocked_github_even_when_errors_are_swallowed() -> None:
+    with pytest.raises(AssertionError, match="unmocked GitHub"):
+        _run_bash("command gh api user 2>/dev/null || true")
+
+
+def test_shell_harness_allows_explicit_github_mock() -> None:
+    result = _run_bash("gh() { printf 'mock-only'; }; gh api user")
+    assert result.returncode == 0
+    assert result.stdout == "mock-only"
+
+
 def test_runner_defaults_repo_dir_to_sibling_hushline_checkout() -> None:
     shell_script = f"""
 source {shlex.quote(str(RUNNER_SCRIPT))}
@@ -60,7 +76,7 @@ printf '%s %s\\n' "$CODEX_MODEL" "$CODEX_REASONING_EFFORT"
     result = _run_bash(shell_script)
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "gpt-5.5 high"
+    assert result.stdout.strip() == "gpt-5.6-sol high"
 
 
 def test_codex_model_status_label_formats_default_model_for_operators() -> None:
@@ -72,7 +88,7 @@ codex_model_status_label
     result = _run_bash(shell_script)
 
     assert result.returncode == 0, result.stderr
-    assert result.stdout.strip() == "Codex 5.5 high"
+    assert result.stdout.strip() == "Codex 5.6-sol high"
 
 
 def test_parse_codex_account_label_uses_dynamic_chatgpt_email() -> None:
@@ -139,6 +155,7 @@ acquire_runner_lock() {{
   printf 'unexpected-lock\\n'
   return 99
 }}
+process_open_dependabot_prs() {{ return 0; }}
 main
 """
 
@@ -457,7 +474,7 @@ test -s "$CODEX_STATUS_IDLE_CHECK_STATE_FILE"
 
     assert result.returncode == 0, result.stderr
     assert "Hourly idle Codex /status check due" in result.stdout
-    assert "Codex model: Codex 5.5 high" in result.stdout
+    assert "Codex model: Codex 5.6-sol high" in result.stdout
     assert "Codex account: runner@example.com" in result.stdout
     assert "Codex /status: primary 300m window 51% used; 49% remaining" in result.stdout
 
@@ -841,6 +858,84 @@ find_open_issue_pr_to_resume
     )
 
 
+def test_find_open_issue_pr_to_resume_retries_transient_verified_read(
+    tmp_path: Path,
+) -> None:
+    call_count_file = tmp_path / "gh-call-count.txt"
+    prs_json = json.dumps(
+        [
+            {
+                "number": 1991,
+                "title": "#1990 Embedded Hush Line profile updates",
+                "headRefName": "codex/daily-issue-1990",
+                "updatedAt": "2026-08-11T01:00:00Z",
+            }
+        ]
+    )
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+GITHUB_READ_ATTEMPTS=3
+GITHUB_READ_RETRY_DELAY_SECONDS=0
+printf '0\n' > {shlex.quote(str(call_count_file))}
+gh() {{
+  count="$(cat {shlex.quote(str(call_count_file))})"
+  count=$((count + 1))
+  printf '%s\n' "$count" > {shlex.quote(str(call_count_file))}
+  if [[ "$count" == "1" ]]; then
+    printf 'x509: certificate signed by unknown authority\n' >&2
+    return 1
+  fi
+  printf '%s\n' {shlex.quote(prs_json)}
+}}
+find_open_issue_pr_to_resume
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == (
+        "1991\t1990\tcodex/daily-issue-1990\t#1990 Embedded Hush Line profile updates\n"
+    )
+    assert call_count_file.read_text(encoding="utf-8").strip() == "2"
+    assert "verified GitHub read failed (attempt 1/3)" in result.stderr
+
+
+def test_main_fails_closed_when_restart_resume_lookup_cannot_be_verified(
+    tmp_path: Path,
+) -> None:
+    call_log = tmp_path / "calls.txt"
+    repo_dir = tmp_path / "repo"
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+REPO_DIR={shlex.quote(str(repo_dir))}
+mkdir -p "$REPO_DIR/.git"
+parse_args() {{ :; }}
+initialize_run_state() {{ :; }}
+cleanup() {{ :; }}
+acquire_runner_lock() {{ :; }}
+assert_runner_can_take_checkout() {{ :; }}
+require_cmd() {{ :; }}
+require_positive_integer() {{ :; }}
+require_non_negative_integer() {{ :; }}
+process_open_dependabot_prs() {{ return 0; }}
+resume_open_issue_pr_monitor_if_any() {{ return 2; }}
+count_open_human_prs() {{
+  printf 'human-pr-guard\n' >> {shlex.quote(str(call_log))}
+  printf '0\n'
+}}
+collect_issue_candidates() {{
+  printf 'issue-selection\n' >> {shlex.quote(str(call_log))}
+}}
+main
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 1
+    assert "could not verify whether an open issue PR needs monitoring" in result.stdout
+    assert not call_log.exists()
+
+
 def test_main_resumes_open_issue_pr_before_selecting_new_work(tmp_path: Path) -> None:
     call_log = tmp_path / "calls.txt"
     repo_dir = tmp_path / "repo"
@@ -894,6 +989,7 @@ collect_issue_candidates() {{
 start_runtime_stack_and_seed_dev_data() {{
   printf 'runtime-bootstrap\\n' >> {shlex.quote(str(call_log))}
 }}
+process_open_dependabot_prs() {{ return 0; }}
 main
 """
 
@@ -976,6 +1072,7 @@ collect_issue_candidates() {{
 start_runtime_stack_and_seed_dev_data() {{
   printf 'runtime-bootstrap\\n' >> {shlex.quote(str(call_log))}
 }}
+process_open_dependabot_prs() {{ return 0; }}
 main
 """
 
@@ -1045,6 +1142,8 @@ collect_issue_candidates() {{
   printf 'collect-issue-candidates\\n' >> {shlex.quote(str(call_log))}
   printf '1558\\n'
 }}
+process_open_dependabot_prs() {{ return 0; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
 main
 """
 
@@ -1105,6 +1204,7 @@ collect_issue_candidates() {{
   printf 'collect-issue-candidates\\n' >> {shlex.quote(str(call_log))}
   printf '1558\\n'
 }}
+process_open_dependabot_prs() {{ return 0; }}
 main
 """
 
@@ -1121,6 +1221,842 @@ main
     assert "count-open-bot-prs" not in calls
     assert "configure-bot-git" not in calls
     assert "runtime-bootstrap" not in calls
+
+
+def test_count_open_human_prs_excludes_dependabot_and_other_bots() -> None:
+    prs_json = json.dumps(
+        [
+            {"author": {"login": "alice"}},
+            {"author": {"login": "app/dependabot"}},
+            {"author": {"login": "dependabot[bot]"}},
+            {"author": {"login": "hushline-dev"}},
+            {"author": None},
+        ]
+    )
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+gh() {{ printf '%s\\n' {shlex.quote(prs_json)}; }}
+count_open_human_prs
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout == "1\n"
+
+
+def test_default_bot_git_email_maps_to_hushline_dev_account() -> None:
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+printf '%s\\n' "$BOT_GIT_EMAIL"
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.strip() == ("166439242+hushline-dev@users.noreply.github.com")
+
+
+def test_list_open_dependabot_prs_is_strict_and_oldest_first() -> None:
+    sha_old = "a" * 40
+    sha_new = "b" * 40
+    prs_json = json.dumps(
+        [
+            {
+                "number": 21,
+                "title": "Newer",
+                "author": {"login": "app/dependabot"},
+                "baseRefName": "main",
+                "headRefName": "dependabot/npm_and_yarn/newer-2",
+                "headRefOid": sha_new,
+                "createdAt": "2026-07-25T00:00:00Z",
+                "isDraft": False,
+                "isCrossRepository": False,
+                "url": "https://github.com/scidsg/hushline/pull/21",
+            },
+            {
+                "number": 20,
+                "title": "Older",
+                "author": {"login": "app/dependabot"},
+                "baseRefName": "main",
+                "headRefName": "dependabot/pip/older-2",
+                "headRefOid": sha_old,
+                "createdAt": "2026-07-24T00:00:00Z",
+                "isDraft": False,
+                "isCrossRepository": False,
+                "url": "https://github.com/scidsg/hushline/pull/20",
+            },
+            {
+                "number": 19,
+                "title": "Untrusted lookalike",
+                "author": {"login": "dependabot-helper"},
+                "baseRefName": "main",
+                "headRefName": "dependabot/pip/lookalike-2",
+                "headRefOid": "c" * 40,
+                "createdAt": "2026-07-23T00:00:00Z",
+                "isDraft": False,
+                "isCrossRepository": False,
+                "url": "https://github.com/scidsg/hushline/pull/19",
+            },
+        ]
+    )
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+gh() {{ printf '%s\\n' {shlex.quote(prs_json)}; }}
+list_open_dependabot_prs
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert result.stdout.splitlines() == [
+        (
+            f"20\tOlder\tdependabot/pip/older-2\t{sha_old}\t"
+            "https://github.com/scidsg/hushline/pull/20"
+        ),
+        (
+            f"21\tNewer\tdependabot/npm_and_yarn/newer-2\t{sha_new}\t"
+            "https://github.com/scidsg/hushline/pull/21"
+        ),
+    ]
+
+
+def test_fetch_open_dependabot_alerts_json_normalizes_security_data() -> None:
+    api_pages = json.dumps(
+        [
+            [
+                {
+                    "number": 75,
+                    "state": "open",
+                    "dependency": {
+                        "package": {"ecosystem": "npm", "name": "fast-uri"},
+                        "manifest_path": "package-lock.json",
+                        "scope": "development",
+                        "relationship": "transitive",
+                    },
+                    "security_advisory": {
+                        "ghsa_id": "GHSA-v2hh-gcrm-f6hx",
+                        "cve_id": "CVE-2026-16221",
+                        "severity": "high",
+                        "summary": "Host confusion",
+                    },
+                    "security_vulnerability": {
+                        "vulnerable_version_range": ">= 3.0.0, <= 3.1.3",
+                        "first_patched_version": {"identifier": "3.1.4"},
+                    },
+                    "html_url": ("https://github.com/scidsg/hushline/security/dependabot/75"),
+                }
+            ]
+        ]
+    )
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+gh() {{ printf '%s\\n' {shlex.quote(api_pages)}; }}
+fetch_open_dependabot_alerts_json
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    alerts = json.loads(result.stdout)
+    assert alerts == [
+        {
+            "number": 75,
+            "dependency": {
+                "package": {"ecosystem": "npm", "name": "fast-uri"},
+                "manifest_path": "package-lock.json",
+                "scope": "development",
+                "relationship": "transitive",
+            },
+            "advisory": {
+                "ghsa_id": "GHSA-v2hh-gcrm-f6hx",
+                "cve_id": "CVE-2026-16221",
+                "severity": "high",
+                "summary": "Host confusion",
+            },
+            "vulnerability": {
+                "vulnerable_version_range": ">= 3.0.0, <= 3.1.3",
+                "first_patched_version": "3.1.4",
+            },
+            "html_url": "https://github.com/scidsg/hushline/security/dependabot/75",
+        }
+    ]
+
+
+def test_dependency_lane_routes_alerts_without_prs_to_security_remediation(
+    tmp_path: Path,
+) -> None:
+    call_log = tmp_path / "calls.txt"
+    alerts_json = json.dumps([{"number": 75}])
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+fetch_open_dependabot_alerts_json() {{ printf '%s\\n' {shlex.quote(alerts_json)}; }}
+list_open_dependabot_prs() {{ :; }}
+process_open_dependabot_security_alerts() {{
+  printf 'security-alerts:%s\\n' "$1" >> {shlex.quote(str(call_log))}
+}}
+process_open_dependabot_prs
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert "Open Dependabot security alert count: 1" in result.stdout
+    assert "Open Dependabot PR count: 0" in result.stdout
+    assert call_log.read_text(encoding="utf-8") == f"security-alerts:{alerts_json}\n"
+
+
+def test_dependabot_review_prompt_includes_open_security_alerts(
+    tmp_path: Path,
+) -> None:
+    prompt_file = tmp_path / "prompt.txt"
+    alerts_json = json.dumps([{"number": 75, "advisory": {"ghsa_id": "GHSA-v2hh-gcrm-f6hx"}}])
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+PROMPT_FILE={shlex.quote(str(prompt_file))}
+git() {{ :; }}
+build_dependabot_review_prompt 2342 "fast-uri update" "body" "feedback" \
+  {shlex.quote(alerts_json)}
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    prompt = prompt_file.read_text(encoding="utf-8")
+    assert "Open Dependabot security alerts from the repository Security tab" in prompt
+    assert "GHSA-v2hh-gcrm-f6hx" in prompt
+    assert "every open Dependabot security alert" in prompt
+
+
+def test_dependabot_fix_prompt_preserves_prior_fixes_and_regenerates_lockfiles(
+    tmp_path: Path,
+) -> None:
+    prompt_file = tmp_path / "prompt.txt"
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+PROMPT_FILE={shlex.quote(str(prompt_file))}
+current_change_summary() {{ printf 'package-lock.json\\npoetry.lock\\n'; }}
+build_dependabot_fix_prompt "Dependabot PR #2341" "dependency update" \
+  "audit failed" "audit-signature" 1
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    prompt = prompt_file.read_text(encoding="utf-8")
+    assert "every valid dependency/security fix already present" in prompt
+    assert "equal-or-newer non-vulnerable version" in prompt
+    assert "Regenerate dependency lockfile metadata" in prompt
+    assert "Never hand-edit resolved URLs, checksums, integrity hashes" in prompt
+
+
+def test_dependabot_checks_fail_fast_and_verify_node_lockfile_integrity(
+    tmp_path: Path,
+) -> None:
+    call_log = tmp_path / "calls.txt"
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+refresh_runtime_after_dependency_worktree_changes() {{
+  printf 'refresh\\n' >> {shlex.quote(str(call_log))}
+}}
+run_check_capture() {{
+  printf 'gate:%s\\n' "$1" >> {shlex.quote(str(call_log))}
+  if [[ "$1" == "Verify Node dependency lockfile install integrity" ]]; then
+    shift
+    printf 'integrity-command:%s\\n' "$*" >> {shlex.quote(str(call_log))}
+  fi
+}}
+node_dependency_metadata_changed() {{ return 0; }}
+run_local_workflow_checks() {{
+  printf 'workflow-checks\\n' >> {shlex.quote(str(call_log))}
+}}
+run_dependabot_workflow_checks
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert call_log.read_text(encoding="utf-8").splitlines() == [
+        "refresh",
+        "gate:Run Python dependency vulnerability audit",
+        "gate:Run Node runtime dependency vulnerability audit",
+        "gate:Run full Node dependency vulnerability audit",
+        "gate:Verify Node dependency lockfile install integrity",
+        (
+            "integrity-command:docker compose run --rm --no-deps webpack sh -lc "
+            'node_check_dir="$(mktemp -d)"; cp /app/package.json '
+            '/app/package-lock.json "$node_check_dir/"; cd "$node_check_dir"; '
+            "npm ci --ignore-scripts"
+        ),
+        "workflow-checks",
+    ]
+
+
+def test_security_alert_remediation_refuses_empty_new_branch(tmp_path: Path) -> None:
+    call_log = tmp_path / "calls.txt"
+    alerts_json = json.dumps([{"number": 75}])
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+wait_for_codex_status_credit_window() {{ return 0; }}
+find_open_pr_for_head_branch() {{ :; }}
+remote_branch_exists() {{ return 1; }}
+run_step() {{ :; }}
+configure_bot_git_identity() {{ :; }}
+kill_all_docker_containers() {{ :; }}
+kill_processes_on_ports() {{ :; }}
+start_runtime_stack_and_seed_dev_data() {{ :; }}
+restore_runtime_generated_static_artifacts() {{ :; }}
+build_dependabot_security_alert_prompt() {{ :; }}
+run_codex_from_prompt() {{ return 0; }}
+has_non_log_changes() {{ return 1; }}
+branch_has_unique_commits() {{ return 1; }}
+gh() {{
+  printf 'unexpected-gh:%s\\n' "$*" >> {shlex.quote(str(call_log))}
+  return 99
+}}
+process_open_dependabot_security_alerts {shlex.quote(alerts_json)}
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 1
+    assert "Codex produced no remediation changes" in result.stderr
+    assert not call_log.exists()
+
+
+def test_main_processes_dependabot_lane_before_human_pr_guard(tmp_path: Path) -> None:
+    call_log = tmp_path / "calls.txt"
+    repo_dir = tmp_path / "repo"
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+REPO_DIR={shlex.quote(str(repo_dir))}
+mkdir -p "$REPO_DIR/.git"
+parse_args() {{ :; }}
+initialize_run_state() {{ :; }}
+cleanup() {{ :; }}
+acquire_runner_lock() {{ :; }}
+assert_runner_can_take_checkout() {{
+  printf 'clean-checkout\\n' >> {shlex.quote(str(call_log))}
+}}
+require_cmd() {{ :; }}
+require_positive_integer() {{ :; }}
+require_non_negative_integer() {{ :; }}
+process_open_dependabot_prs() {{
+  printf 'dependabot-lane\\n' >> {shlex.quote(str(call_log))}
+  return 1
+}}
+resume_open_issue_pr_monitor_if_any() {{
+  printf 'resume-issue-pr\\n' >> {shlex.quote(str(call_log))}
+  return 1
+}}
+count_open_human_prs() {{
+  printf 'human-pr-guard\\n' >> {shlex.quote(str(call_log))}
+  printf '1\\n'
+}}
+main
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert call_log.read_text(encoding="utf-8").splitlines() == [
+        "clean-checkout",
+        "dependabot-lane",
+    ]
+
+
+def test_dependabot_approval_requires_dependabot_tip_commit(tmp_path: Path) -> None:
+    call_log = tmp_path / "calls.txt"
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+dependabot_is_latest_commit_author() {{ return 1; }}
+gh() {{
+  printf 'gh:%s\\n' "$*" >> {shlex.quote(str(call_log))}
+  return 0
+}}
+approve_dependabot_pr_if_eligible 2342
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert "preserving the independent last-push approval requirement" in result.stdout
+    assert not call_log.exists()
+
+
+def test_dependabot_merge_wait_logs_pending_checks_and_review_gate(
+    tmp_path: Path,
+) -> None:
+    clock_file = tmp_path / "clock.txt"
+    clock_file.write_text("100\n", encoding="utf-8")
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+DEPENDABOT_MERGE_WAIT_SECONDS=1
+date() {{
+  local current
+  current="$(< {shlex.quote(str(clock_file))})"
+  printf '%s\\n' "$current"
+  printf '%s\\n' "$((current + 1))" > {shlex.quote(str(clock_file))}
+}}
+gh() {{
+  if [[ "$1 $2 $3" == "pr view 2341" ]]; then
+    printf 'OPEN\\t-\\tBLOCKED\\tREVIEW_REQUIRED\\t2\\t0\\n'
+    return 0
+  fi
+  printf 'unexpected gh invocation: %s\\n' "$*" >&2
+  return 99
+}}
+sleep() {{
+  printf 'unexpected sleep\\n' >&2
+  return 99
+}}
+wait_for_dependabot_pr_terminal_state 2341
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert (
+        "Waiting for Dependabot PR #2341: merge=BLOCKED "
+        "review=REVIEW_REQUIRED pending_checks=2 failing_checks=0 "
+        "elapsed=1s/1s."
+    ) in result.stdout
+    assert (
+        "Dependabot PR #2341 remains open after 1s; it will stay ahead of ordinary issue work."
+    ) in result.stdout
+    assert "unexpected" not in result.stderr
+
+
+def test_remote_commit_range_verification_accepts_only_verified_commits() -> None:
+    first_sha = "a" * 40
+    second_sha = "b" * 40
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+REPO_SLUG=scidsg/hushline
+git() {{
+  if [[ "$1 $2 $3" == "rev-list --reverse origin/main..HEAD" ]]; then
+    printf '%s\\n%s\\n' {shlex.quote(first_sha)} {shlex.quote(second_sha)}
+    return 0
+  fi
+  printf 'unexpected git invocation: %s\\n' "$*" >&2
+  return 99
+}}
+gh() {{
+  case "$2" in
+    "repos/scidsg/hushline/commits/{first_sha}")
+      printf 'true\\tvalid\\tdependabot[bot]\\n'
+      ;;
+    "repos/scidsg/hushline/commits/{second_sha}")
+      printf 'true\\tvalid\\thushline-dev\\n'
+      ;;
+    *)
+      printf 'unexpected gh invocation: %s\\n' "$*" >&2
+      return 99
+      ;;
+  esac
+}}
+assert_remote_commit_range_verified \
+  origin/main \
+  HEAD \
+  "Dependabot PR #2341"
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert "GitHub remotely verified 2 commit(s) for Dependabot PR #2341." in result.stdout
+    assert "unexpected" not in result.stderr
+
+
+def test_remote_commit_range_verification_blocks_no_user_commit() -> None:
+    commit_sha = "c" * 40
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+REPO_SLUG=scidsg/hushline
+git() {{
+  printf '%s\\n' {shlex.quote(commit_sha)}
+}}
+gh() {{
+  printf 'false\\tno_user\\t-\\n'
+}}
+set +e
+assert_remote_commit_range_verified \
+  origin/main \
+  HEAD \
+  "Dependabot PR #2341"
+rc=$?
+set -e
+printf 'rc=%s\\n' "$rc"
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert "rc=1" in result.stdout
+    assert (
+        "Blocked: Dependabot PR #2341 commit cccccccccccc is not remotely "
+        "verified by GitHub (reason=no_user, author=-)."
+    ) in result.stderr
+
+
+def test_active_ruleset_bypass_recognizes_hushline_dev() -> None:
+    ruleset_json = json.dumps(
+        {
+            "id": 13078734,
+            "name": "main-strict-required-checks",
+            "target": "branch",
+            "enforcement": "active",
+            "conditions": {"ref_name": {"include": ["refs/heads/main"]}},
+            "bypass_actors": [
+                {
+                    "actor_id": 166439242,
+                    "actor_type": "User",
+                    "bypass_mode": "always",
+                }
+            ],
+            "rules": [{"type": "pull_request"}],
+        }
+    )
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+REPO_SLUG=scidsg/hushline
+BASE_BRANCH=main
+BOT_LOGIN=hushline-dev
+gh() {{
+  case "$2" in
+    user)
+      printf '166439242\n'
+      ;;
+    repos/scidsg/hushline/rulesets)
+      printf '13078734\n'
+      ;;
+    repos/scidsg/hushline/rulesets/13078734)
+      printf '%s\n' {shlex.quote(ruleset_json)}
+      ;;
+    *)
+      printf 'unexpected gh invocation: %s\n' "$*" >&2
+      return 99
+      ;;
+  esac
+}}
+bot_has_active_branch_ruleset_bypass
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert (
+        "Confirmed hushline-dev review bypass in active ruleset "
+        "'main-strict-required-checks' (13078734)."
+    ) in result.stdout
+    assert "unexpected" not in result.stderr
+
+
+def test_bypass_readiness_requires_green_checks_and_resolved_threads() -> None:
+    head_oid = "d" * 40
+    feedback_json = json.dumps(
+        {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}}
+    )
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+REPO_SLUG=scidsg/hushline
+gh() {{
+  if [[ "$1 $2 $3" == "pr view 2341" ]]; then
+    printf 'OPEN\t{head_oid}\tMERGEABLE\tBLOCKED\t0\t0\n'
+    return 0
+  fi
+  if [[ "$1 $2 $3" == "pr checks 2341" ]]; then
+    return 0
+  fi
+  printf 'unexpected gh invocation: %s\n' "$*" >&2
+  return 99
+}}
+fetch_pr_feedback_json() {{
+  printf '%s\n' {shlex.quote(feedback_json)}
+}}
+wait_for_pr_bypass_readiness 2341 {head_oid}
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert (
+        "Dependabot PR #2341 is ready for review-only bypass: all checks pass, "
+        "the head is unchanged, the branch is mergeable, and review threads "
+        "are resolved."
+    ) in result.stdout
+    assert "unexpected" not in result.stderr
+
+
+def test_bypass_readiness_waits_when_required_checks_are_not_reported(
+    tmp_path: Path,
+) -> None:
+    head_oid = "d" * 40
+    check_counter = tmp_path / "check-counter.txt"
+    check_counter.write_text("0\n", encoding="utf-8")
+    feedback_json = json.dumps(
+        {"data": {"repository": {"pullRequest": {"reviewThreads": {"nodes": []}}}}}
+    )
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+REPO_SLUG=scidsg/hushline
+gh() {{
+  if [[ "$1 $2 $3" == "pr view 2341" ]]; then
+    printf 'OPEN\t{head_oid}\tMERGEABLE\tBLOCKED\t0\t0\n'
+    return 0
+  fi
+  if [[ "$1 $2 $3" == "pr checks 2341" ]]; then
+    local count
+    count="$(< {shlex.quote(str(check_counter))})"
+    printf '%s\n' "$((count + 1))" > {shlex.quote(str(check_counter))}
+    if (( count == 0 )); then
+      return 1
+    fi
+    return 0
+  fi
+  return 99
+}}
+fetch_pr_feedback_json() {{
+  printf '%s\n' {shlex.quote(feedback_json)}
+}}
+sleep() {{ :; }}
+wait_for_pr_bypass_readiness 2341 {head_oid}
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert "required_checks_rc=1" in result.stdout
+    assert "is ready for review-only bypass" in result.stdout
+
+
+def test_dependabot_policy_merge_uses_admin_only_after_readiness(
+    tmp_path: Path,
+) -> None:
+    call_log = tmp_path / "calls.txt"
+    head_oid = "e" * 40
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+REPO_SLUG=scidsg/hushline
+BOT_LOGIN=hushline-dev
+bot_has_active_branch_ruleset_bypass() {{
+  printf 'bypass-confirmed\n' >> {shlex.quote(str(call_log))}
+}}
+wait_for_pr_bypass_readiness() {{
+  printf 'ready:%s:%s\n' "$1" "$2" >> {shlex.quote(str(call_log))}
+}}
+gh() {{
+  printf 'gh:%s\n' "$*" >> {shlex.quote(str(call_log))}
+}}
+merge_dependabot_pr_with_policy 2341 {head_oid}
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert call_log.read_text(encoding="utf-8").splitlines() == [
+        "bypass-confirmed",
+        f"ready:2341:{head_oid}",
+        (
+            "gh:pr merge 2341 --repo scidsg/hushline --admin --squash "
+            f"--delete-branch --match-head-commit {head_oid}"
+        ),
+    ]
+    assert "after all non-review protections passed" in result.stdout
+
+
+def test_process_dependabot_pr_resumes_verified_runner_tip_before_docker(
+    tmp_path: Path,
+) -> None:
+    call_log = tmp_path / "calls.txt"
+    head_oid = "e" * 40
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+run_step() {{
+  shift
+  "$@"
+}}
+git() {{
+  if [[ "${{1-}} ${{2-}}" == "ls-remote origin" ]]; then
+    printf '%s\trefs/heads/dependabot/test\n' {head_oid}
+  fi
+}}
+configure_bot_git_identity() {{ :; }}
+github_commit_is_bot_authored() {{ return 0; }}
+assert_remote_commit_range_verified() {{ return 0; }}
+merge_dependabot_pr_with_policy() {{
+  printf 'merge:%s:%s\n' "$1" "$2" >> {shlex.quote(str(call_log))}
+}}
+docker() {{
+  printf 'unexpected-docker\n' >> {shlex.quote(str(call_log))}
+  return 99
+}}
+process_dependabot_pr \
+  2341 \
+  "Dependency update" \
+  dependabot/test \
+  {head_oid} \
+  https://example.test/pr/2341 \
+  '[]'
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    assert call_log.read_text(encoding="utf-8").splitlines() == [f"merge:2341:{head_oid}"]
+    assert "Resuming protected merge" in result.stdout
+
+
+def test_rebase_dependabot_pr_resolves_lock_conflict_and_uses_exact_lease(
+    tmp_path: Path,
+) -> None:
+    call_log = tmp_path / "calls.txt"
+    head_oid = "e" * 40
+    rebased_oid = "f" * 40
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+BASE_BRANCH=main
+rebase_attempt=0
+expected_push="push --force-with-lease=refs/heads/dependabot/test:{head_oid}"
+expected_push+=" origin HEAD:refs/heads/dependabot/test"
+assert_dependabot_rebase_commit_ownership() {{ return 0; }}
+git() {{
+  printf 'git:%s\n' "$*" >> {shlex.quote(str(call_log))}
+  case "$*" in
+    "merge-base --is-ancestor origin/main HEAD") return 1 ;;
+    "rebase origin/main")
+      return 1
+      ;;
+    "diff --name-only --diff-filter=U")
+      printf 'package-lock.json\n'
+      ;;
+    "rebase --abort")
+      ;;
+    "rebase -X theirs origin/main")
+      ;;
+    "ls-remote origin refs/heads/dependabot/test")
+      printf '%s\trefs/heads/dependabot/test\n' {head_oid}
+      ;;
+    "rev-parse HEAD")
+      printf '%s\n' {rebased_oid}
+      ;;
+    "$expected_push")
+      ;;
+    *) return 99 ;;
+  esac
+}}
+branch_has_unique_commits() {{ return 0; }}
+rebase_dependabot_pr_onto_current_base \
+  2342 \
+  dependabot/test \
+  {head_oid}
+printf 'result:%s:%s:%s\n' \
+  "$DEPENDABOT_REBASED_HEAD_OID" \
+  "$DEPENDABOT_REBASE_HAS_CHANGES" \
+  "$DEPENDABOT_REBASE_PERFORMED" \
+  >> {shlex.quote(str(call_log))}
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    calls = call_log.read_text(encoding="utf-8").splitlines()
+    assert "git:rebase origin/main" in calls
+    assert "git:rebase --abort" in calls
+    assert "git:rebase -X theirs origin/main" in calls
+    assert (
+        "git:push --force-with-lease=refs/heads/dependabot/test:"
+        f"{head_oid} origin HEAD:refs/heads/dependabot/test"
+    ) in calls
+    assert calls[-1] == f"result:{rebased_oid}:1:1"
+    assert "Resolving package-lock.json conflict" in result.stdout
+
+
+def test_normalize_legacy_unverified_dependabot_tail_uses_exact_lease(
+    tmp_path: Path,
+) -> None:
+    call_log = tmp_path / "calls.txt"
+    dependabot_sha = "a" * 40
+    first_legacy_sha = "b" * 40
+    current_runner_sha = "c" * 40
+    head_oid = current_runner_sha
+    replacement_base = "f" * 40
+    shell_script = f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+REPO_SLUG=scidsg/hushline
+BOT_GIT_NAME=hushline-dev
+BOT_LEGACY_GIT_NAME=Glenn
+BOT_LEGACY_GIT_EMAIL=git-dev@scidsg.org
+gh() {{
+  case "$2" in
+    repos/scidsg/hushline/commits/{dependabot_sha})
+      printf 'true\tvalid\tdependabot[bot]\n'
+      ;;
+    repos/scidsg/hushline/commits/{first_legacy_sha})
+      printf 'false\tno_user\t-\n'
+      ;;
+    repos/scidsg/hushline/commits/{current_runner_sha})
+      printf 'true\tvalid\thushline-dev\n'
+      ;;
+    *)
+      return 99
+      ;;
+  esac
+}}
+git() {{
+  case "${{1-}} ${{2-}} ${{3-}}" in
+    "rev-list --reverse origin/main..HEAD")
+      printf '%s\n%s\n%s\n' {dependabot_sha} {first_legacy_sha} {current_runner_sha}
+      ;;
+    "show -s --format=%an%x09%ae")
+      if [[ "${{4-}}" == "{current_runner_sha}" ]]; then
+        printf 'hushline-dev\t166439242+hushline-dev@users.noreply.github.com\n'
+      else
+        printf 'Glenn\tgit-dev@scidsg.org\n'
+      fi
+      ;;
+    verify-commit*)
+      return 0
+      ;;
+    "rev-parse HEAD ")
+      printf '%s\n' {head_oid}
+      ;;
+    "ls-remote origin refs/heads/dependabot/test")
+      printf '%s\trefs/heads/dependabot/test\n' {head_oid}
+      ;;
+    "rev-parse {first_legacy_sha}^ ")
+      printf '%s\n' {replacement_base}
+      ;;
+    "reset --soft {replacement_base}"|"commit -m build(deps): complete Dependabot update #2341")
+      printf 'git:%s\n' "$*" >> {shlex.quote(str(call_log))}
+      ;;
+    "push --force-with-lease=refs/heads/dependabot/test:{head_oid} origin")
+      printf 'git:%s\n' "$*" >> {shlex.quote(str(call_log))}
+      ;;
+    *)
+      printf 'unexpected git invocation: %s\n' "$*" >&2
+      return 99
+      ;;
+  esac
+}}
+normalize_legacy_unverified_dependabot_tail 2341 dependabot/test
+"""
+
+    result = _run_bash(shell_script)
+
+    assert result.returncode == 0, result.stderr
+    calls = call_log.read_text(encoding="utf-8").splitlines()
+    assert f"git:reset --soft {replacement_base}" in calls
+    assert "git:commit -m build(deps): complete Dependabot update #2341" in calls
+    assert (
+        "git:push "
+        f"--force-with-lease=refs/heads/dependabot/test:{head_oid} origin "
+        "HEAD:refs/heads/dependabot/test"
+    ) in calls
+    assert (
+        "Replaced 2 locally signed runner tail commit(s), including 1 legacy-identity commit(s)"
+    ) in result.stdout
+    assert "unexpected" not in result.stderr
 
 
 def test_main_resumes_in_progress_issue_before_selecting_new_work(
@@ -1174,6 +2110,8 @@ count_open_bot_prs_excluding_heads() {{
   printf 'count-open-bot-prs-excluding-heads:%s\\n' "$*" >> {shlex.quote(str(call_log))}
   printf '1\\n'
 }}
+process_open_dependabot_prs() {{ return 0; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
 main
 """
 
@@ -1239,6 +2177,7 @@ count_open_project_issues_in_status() {{
 collect_issue_candidates() {{
   printf 'collect-issue-candidates\\n' >> {shlex.quote(str(call_log))}
 }}
+process_open_dependabot_prs() {{ return 0; }}
 main
 """
 
@@ -1246,7 +2185,7 @@ main
 
     assert result.returncode == 0, result.stderr
     assert "[20" in result.stdout
-    assert "Skipped: no open issues found in project" in result.stdout
+    assert "Skipped: no unblocked issue with available capacity in project" in result.stdout
 
     calls = call_log.read_text(encoding="utf-8").splitlines()
     assert "collect-issue-candidates" in calls
@@ -1312,6 +2251,8 @@ start_runtime_stack_and_seed_dev_data() {{
 }}
 kill_all_docker_containers() {{ :; }}
 kill_processes_on_ports() {{ :; }}
+process_open_dependabot_prs() {{ return 0; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
 main
 """
 
@@ -1935,8 +2876,10 @@ open_coverage_gap_issue_after_pr \\
     assert list(temp_dir.iterdir()) == []
 
 
+@pytest.mark.parametrize("source_issue_number", [1558, 2002])
 def test_open_coverage_gap_issue_after_pr_comments_on_existing_gap_issue(
     tmp_path: Path,
+    source_issue_number: int,
 ) -> None:
     check_log = tmp_path / "check.log"
     call_log = tmp_path / "calls.txt"
@@ -2000,9 +2943,9 @@ EOF
 open_coverage_gap_issue_after_pr \\
   2000 \\
   "https://github.com/scidsg/hushline/pull/2000" \\
-  1558 \\
+  {source_issue_number} \\
   "Fill coverage gaps" \\
-  "codex/daily-issue-1558"
+  "codex/daily-issue-{source_issue_number}"
 """
 
     result = _run_bash(shell_script)
@@ -2014,12 +2957,11 @@ open_coverage_gap_issue_after_pr \\
     )
     assert call_log.read_text(encoding="utf-8").splitlines() == [
         "comment:2002",
-        "project:2002:Agent Eligible",
     ]
     comment = comment_copy.read_text(encoding="utf-8")
     assert "Additional Coverage Snapshot" in comment
     assert "PR: https://github.com/scidsg/hushline/pull/2000" in comment
-    assert "Source issue: #1558 Fill coverage gaps" in comment
+    assert f"Source issue: #{source_issue_number} Fill coverage gaps" in comment
     assert "hushline/email.py" in comment
     assert "42" in comment
     assert "hushline/routes/profile.py" in comment
@@ -2340,13 +3282,17 @@ find_open_pr_for_head_branch() {{
 resume_open_issue_pr_monitor_if_any() {{ return 1; }}
 wait_for_codex_status_credit_window() {{ :; }}
 configure_bot_git_identity() {{ :; }}
-set_issue_project_status() {{ :; }}
+set_issue_project_status() {{
+  printf 'mock-status:%s:%s\\n' "$1" "$2" >> {shlex.quote(str(call_log))}
+}}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
 start_runtime_stack_and_seed_dev_data() {{
   printf 'runtime-bootstrap\\n' >> {shlex.quote(str(call_log))}
   exit 0
 }}
 kill_all_docker_containers() {{ :; }}
 kill_processes_on_ports() {{ :; }}
+process_open_dependabot_prs() {{ return 0; }}
 main
 """
 
@@ -2357,6 +3303,7 @@ main
     calls = call_log.read_text(encoding="utf-8").splitlines()
     assert "count-open-bot-prs-excluding-heads" in calls
     assert "runtime-bootstrap" in calls
+    assert "mock-status:1732:In Progress" in calls
 
 
 def test_main_marks_issue_in_progress_before_runtime_bootstrap(tmp_path: Path) -> None:
@@ -2393,12 +3340,14 @@ set_issue_project_status() {{
   printf 'status:%s:%s\\n' "$1" "$2" >> {shlex.quote(str(call_log))}
 }}
 configure_bot_git_identity() {{ :; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
 start_runtime_stack_and_seed_dev_data() {{
   printf 'runtime-bootstrap\\n' >> {shlex.quote(str(call_log))}
   exit 0
 }}
 kill_all_docker_containers() {{ :; }}
 kill_processes_on_ports() {{ :; }}
+process_open_dependabot_prs() {{ return 0; }}
 main
 """
 
@@ -2518,6 +3467,8 @@ gh() {{
   fi
   return 0
 }}
+process_open_dependabot_prs() {{ return 0; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
 main
 """
 
@@ -2699,6 +3650,8 @@ gh() {{
   fi
   return 0
 }}
+process_open_dependabot_prs() {{ return 0; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
 main
 """
 
@@ -2775,12 +3728,16 @@ def test_persisted_runner_log_redacts_developer_metadata(tmp_path: Path) -> None
     run_log_file.write_text(
         "\n".join(
             [
-                "Runner Codex config: model=gpt-5.5 reasoning_effort=high verbose_codex_output=0",
-                "Configured git identity: hushline-dev <git-dev@scidsg.org>",
+                "Runner Codex config: model=gpt-5.6-sol reasoning_effort=high "
+                "verbose_codex_output=0",
+                (
+                    "Configured git identity: hushline-dev "
+                    "<166439242+hushline-dev@users.noreply.github.com>"
+                ),
                 "Run log file: /Users/developer/hushline/docs/agent-logs/run.log",
                 "Global log file: /Users/developer/.codex/logs/hushline-code-agent.log",
                 "workdir: /Users/developer/hushline",
-                "model: gpt-5.5",
+                "model: gpt-5.6-sol",
                 "provider: openai",
                 "approval: never",
                 (
@@ -2819,7 +3776,7 @@ printf '%s\\n' "$RUN_LOG_PATH"
     persisted_text = persisted_log.read_text(encoding="utf-8")
 
     assert persisted_log.exists()
-    assert "git-dev@scidsg.org" not in persisted_text
+    assert "166439242+hushline-dev@users.noreply.github.com" not in persisted_text
     assert "hello@example.com" not in persisted_text
     assert "/Users/developer" not in persisted_text
     assert "Runner Codex config: [redacted]" in persisted_text
@@ -5198,6 +6155,8 @@ write_pr_body() {{
     >> {shlex.quote(str(call_log))}
 }}
 check_pr_feedback_after_delay() {{ :; }}
+process_open_dependabot_prs() {{ return 0; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
 gh() {{
   if [[ "${{1-}} ${{2-}} ${{3-}}" == "issue view 1558" ]]; then
     local last_arg="${{@: -1}}"
@@ -5338,6 +6297,8 @@ gh() {{
   fi
   return 0
 }}
+process_open_dependabot_prs() {{ return 0; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
 main
 """
 
@@ -5435,6 +6396,8 @@ gh() {{
   fi
   return 0
 }}
+process_open_dependabot_prs() {{ return 0; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
 main
 """
 

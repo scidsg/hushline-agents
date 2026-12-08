@@ -5,7 +5,6 @@ const fs = require("fs");
 const http = require("http");
 const https = require("https");
 const path = require("path");
-const puppeteer = require("puppeteer-core");
 const QRCode = require("qrcode");
 const { pathToFileURL } = require("url");
 const {
@@ -957,8 +956,8 @@ function buildVerifiedUserSocialPrompt({ date, format = VERIFIED_USER_FORMATS[0]
     "4. blank line",
     `5. ${buildFormatCta("linkedin", selectedUser, selectedFormat)}`,
     "",
-    "Write valid JSON only to this file:",
-    outputPath,
+    outputPath ? "Write valid JSON only to this file:" : "Return only the JSON object as your final response. Do not write files or use tools.",
+    outputPath || "",
     "",
     "JSON schema:",
     JSON.stringify({
@@ -1136,6 +1135,7 @@ function buildTxt(post) {
 }
 
 async function renderPng(htmlPath, outputPath) {
+  const { default: puppeteer } = await import("puppeteer-core");
   const browser = await puppeteer.launch({
     executablePath: findChrome(),
     headless: true,
@@ -1148,10 +1148,8 @@ async function renderPng(htmlPath, outputPath) {
       "--allow-file-access-from-files",
       "--disable-background-networking",
       "--disable-gpu",
-      "--disable-setuid-sandbox",
       "--hide-scrollbars",
       "--no-first-run",
-      "--no-sandbox",
     ],
   });
 
