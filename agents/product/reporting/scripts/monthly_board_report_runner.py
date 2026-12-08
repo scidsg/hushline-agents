@@ -310,7 +310,7 @@ def collect_commits(spec: RepoSpec, window: ReportWindow) -> list[CommitRecord]:
             CommitRecord(
                 repo=spec.name,
                 sha=sha,
-                committed_at=datetime.fromisoformat(raw_date),
+                committed_at=datetime.fromisoformat(raw_date.replace("Z", "+00:00")),
                 subject=subject,
             ),
         )
@@ -332,7 +332,7 @@ def collect_releases(spec: RepoSpec, window: ReportWindow) -> list[str]:
         parts = line.split(" ", 1)
         if len(parts) != TAG_FIELD_COUNT or not parts[0].strip():
             continue
-        created_at = datetime.fromisoformat(parts[0])
+        created_at = datetime.fromisoformat(parts[0].replace("Z", "+00:00"))
         if start <= created_at.astimezone(LOCAL_TZ) <= end:
             releases.append(parts[1])
     return sorted(releases, key=release_sort_key)
