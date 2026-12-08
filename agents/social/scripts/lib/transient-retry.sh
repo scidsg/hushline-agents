@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 
+source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/codex-auth.sh"
+
 transient_retry_interval_seconds() {
   local value="${HUSHLINE_SOCIAL_TRANSIENT_RETRY_INTERVAL_SECONDS:-600}"
   if [[ ! "$value" =~ ^[0-9]+$ ]] || (( value < 0 )); then
@@ -24,6 +26,10 @@ is_transient_connection_output() {
   local output_file="$1"
 
   if [[ ! -f "$output_file" ]]; then
+    return 1
+  fi
+
+  if is_codex_auth_failure "$output_file"; then
     return 1
   fi
 

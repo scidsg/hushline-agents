@@ -3,6 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 AGENTS_REPO_DIR="$(cd "$SCRIPT_DIR/../../.." && pwd)"
+source "$SCRIPT_DIR/lib/codex-auth.sh"
 DEFAULT_SOCIAL_REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 REPO_DIR="${HUSHLINE_SOCIAL_REPO_DIR:-$DEFAULT_SOCIAL_REPO_DIR}"
 export HUSHLINE_SOCIAL_REPO_DIR="$REPO_DIR"
@@ -190,7 +191,6 @@ run_codex_from_prompt() {
     codex exec \
       --model "$CODEX_MODEL" \
       -c "model_reasoning_effort=\"$CODEX_REASONING_EFFORT\"" \
-      --full-auto \
       --sandbox workspace-write \
       -C "$REPO_DIR" \
       -o "$CODEX_OUTPUT_FILE" \
@@ -220,6 +220,10 @@ run_codex_from_prompt() {
     fi
 
     echo "Codex execution failed (exit ${rc}) on attempt ${attempt}/${max_attempts}." >&2
+    if is_codex_auth_failure "$CODEX_TRANSCRIPT_FILE" "$CODEX_OUTPUT_FILE"; then
+      echo "Codex authentication failed; stopping without retries. Sign in again using the runner's CODEX_HOME (${CODEX_HOME:-$HOME/.codex}), then rerun the planner." >&2
+      return "$rc"
+    fi
     print_codex_failure_context
 
     if (( attempt >= max_attempts )); then
