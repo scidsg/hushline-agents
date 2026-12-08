@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import subprocess
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[4]
@@ -10,13 +12,31 @@ RUNNER_SCRIPT = ROOT / "agents" / "product" / "code" / "scripts" / "code_agent.s
 
 
 def _run_bash(script: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["/bin/bash", "-lc", script],
-        cwd=ROOT,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    with tempfile.TemporaryDirectory(prefix="hushline-test-gh-") as directory:
+        isolated = Path(directory)
+        marker = isolated / "unmocked-call"
+        shim = isolated / "gh"
+        shim.write_text('#!/bin/sh\n: > "$HUSHLINE_TEST_GH_MARKER"\nexit 97\n')
+        shim.chmod(0o700)
+        env = dict(os.environ)
+        for key in ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN"):
+            env.pop(key, None)
+        env.update(
+            PATH=f"{isolated}{os.pathsep}{env.get('PATH', '')}",
+            GH_CONFIG_DIR=str(isolated / "config"),
+            HUSHLINE_TEST_GH_MARKER=str(marker),
+        )
+        # A non-login shell preserves the isolated PATH instead of loading host profiles.
+        result = subprocess.run(
+            ["/bin/bash", "-c", script],
+            cwd=ROOT,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert not marker.exists(), "Test attempted an unmocked GitHub CLI call"
+        return result
 
 
 def test_runner_defaults_repo_dir_to_sibling_hushline_checkout() -> None:
@@ -994,6 +1014,8 @@ initialize_run_state() {{ :; }}
 cleanup() {{ :; }}
 acquire_runner_lock() {{ :; }}
 assert_runner_can_take_checkout() {{ :; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
+wait_for_codex_status_credit_window() {{ :; }}
 require_cmd() {{ :; }}
 require_positive_integer() {{ :; }}
 require_non_negative_integer() {{ :; }}
@@ -1117,6 +1139,8 @@ initialize_run_state() {{ :; }}
 cleanup() {{ :; }}
 acquire_runner_lock() {{ :; }}
 assert_runner_can_take_checkout() {{ :; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
+wait_for_codex_status_credit_window() {{ :; }}
 require_cmd() {{ :; }}
 require_positive_integer() {{ :; }}
 require_non_negative_integer() {{ :; }}
@@ -1273,7 +1297,10 @@ run_step() {{
   shift
   "$@"
 }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
+wait_for_codex_status_credit_window() {{ :; }}
 configure_bot_git_identity() {{ :; }}
+set_issue_project_status() {{ :; }}
 resolve_issue_parent_epic() {{ :; }}
 count_open_bot_prs_excluding_heads() {{ printf '0\\n'; }}
 count_open_human_prs() {{ printf '0\\n'; }}
@@ -2310,7 +2337,10 @@ find_open_pr_for_head_branch() {{
       '{{"number":1742,"url":"https://github.com/scidsg/hushline/pull/1742","title":"#1735 Epic"}}'
   fi
 }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
+wait_for_codex_status_credit_window() {{ :; }}
 configure_bot_git_identity() {{ :; }}
+set_issue_project_status() {{ :; }}
 start_runtime_stack_and_seed_dev_data() {{
   printf 'runtime-bootstrap\\n' >> {shlex.quote(str(call_log))}
   exit 0
@@ -2342,6 +2372,8 @@ initialize_run_state() {{ :; }}
 cleanup() {{ :; }}
 acquire_runner_lock() {{ :; }}
 assert_runner_can_take_checkout() {{ :; }}
+resume_open_issue_pr_monitor_if_any() {{ return 1; }}
+wait_for_codex_status_credit_window() {{ :; }}
 require_cmd() {{ :; }}
 require_positive_integer() {{ :; }}
 require_non_negative_integer() {{ :; }}

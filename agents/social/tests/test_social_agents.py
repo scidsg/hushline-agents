@@ -135,6 +135,18 @@ def test_post_agent_wrappers_pin_run_date_before_random_wait() -> None:
         assert 'if [[ -n "$RUN_DATE" ]]; then' in script
 
 
+def test_social_codex_commands_use_supported_workspace_sandbox_flags() -> None:
+    for script_name in [
+        "agent_daily_social_planner.sh",
+        "render-verified-user-post.js",
+    ]:
+        script = (SOCIAL_AGENT_ROOT / "scripts" / script_name).read_text(encoding="utf-8")
+
+        assert "--sandbox" in script
+        assert "workspace-write" in script
+        assert "--full-auto" not in script
+
+
 def test_post_agent_wrappers_publish_optional_secondary_platforms_after_linkedin() -> None:
     for script_name in [
         "run_whistleblower_news_post_agent_launchd.sh",
@@ -259,7 +271,7 @@ def test_sales_contact_agent_plist_runs_every_15_minutes_for_timezone_gate() -> 
         )
 
 
-def test_runner_dashboard_launchd_template_runs_dashboard_at_aqua_login() -> None:
+def test_runner_dashboard_launchd_template_runs_web_service_at_aqua_login() -> None:
     plist_path = RUNNER_PLIST_DIR / "com.hushline.runner-dashboard.plist"
     validate_plist_path(plist_path)
 
@@ -268,17 +280,19 @@ def test_runner_dashboard_launchd_template_runs_dashboard_at_aqua_login() -> Non
     assert plist["Label"] == "com.hushline.runner-dashboard"
     assert plist["ProgramArguments"] == [
         "/bin/bash",
-        "__REPO_DIR__/agents/product/code/scripts/open_runner_dashboard.sh",
+        "__REPO_DIR__/agents/product/code/scripts/run_runner_dashboard.sh",
     ]
     assert plist["LimitLoadToSessionType"] == "Aqua"
     assert plist["RunAtLoad"] is True
+    assert plist["KeepAlive"] is True
+    assert plist["EnvironmentVariables"]["HUSHLINE_RUNNER_DASHBOARD_PORT"] == "8765"
     assert plist["EnvironmentVariables"]["HOME"] == "__HOME_DIR__"
     assert plist["StandardOutPath"] == "__REPO_DIR__/logs/runner-dashboard.stdout.log"
     assert plist["StandardErrorPath"] == "__REPO_DIR__/logs/runner-dashboard.stderr.log"
 
 
-def test_runner_dashboard_tails_social_logs_from_agents_repo() -> None:
-    script = (PRODUCT_CODE_AGENT_ROOT / "scripts" / "open_runner_dashboard.sh").read_text(
+def test_runner_terminal_layout_tails_social_logs_from_agents_repo() -> None:
+    script = (PRODUCT_CODE_AGENT_ROOT / "scripts" / "open_runner_terminal_layout.sh").read_text(
         encoding="utf-8"
     )
 
@@ -291,8 +305,8 @@ def test_runner_dashboard_tails_social_logs_from_agents_repo() -> None:
     assert "$HOME/hushline-social/logs/" not in script
 
 
-def test_runner_dashboard_uses_one_social_log_window() -> None:
-    script = (PRODUCT_CODE_AGENT_ROOT / "scripts" / "open_runner_dashboard.sh").read_text(
+def test_runner_terminal_layout_uses_one_social_log_window() -> None:
+    script = (PRODUCT_CODE_AGENT_ROOT / "scripts" / "open_runner_terminal_layout.sh").read_text(
         encoding="utf-8"
     )
 

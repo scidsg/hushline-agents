@@ -26,6 +26,10 @@ const {
 const DAILY_POSTS_ROOT = path.join(REPO_ROOT, "previous-posts");
 const ARCHIVE_LOOKBACK_DAYS = 90;
 const FEATURE_REPEAT_HARD_LOOKBACK_POSTS = 5;
+const TOPIC_REPEAT_HARD_LOOKBACK_POSTS = 2;
+const CONCEPT_REPEAT_HARD_LOOKBACK_POSTS = 5;
+const PREMISE_REPEAT_HARD_LOOKBACK_POSTS = 5;
+const PREMISE_SIMILARITY_THRESHOLD = 0.4;
 const EDITORIAL_CRITIC_THRESHOLD = 12;
 const SATURATED_TOPIC_POLICY = Object.freeze({
   "conversation-thread": {
@@ -155,6 +159,58 @@ const GENERIC_MESSAGE_TOKENS = new Set([
   "you",
   "your",
 ]);
+const PREMISE_STOP_TOKENS = new Set([
+  "app",
+  "hush",
+  "hushline",
+  "https",
+  "learn",
+  "line",
+  "more",
+  "public",
+  "url",
+]);
+const PREMISE_TOKEN_ALIASES = Object.freeze({
+  attorneys: "lawyer",
+  attorney: "lawyer",
+  categories: "recipient-type",
+  category: "recipient-type",
+  choosing: "select",
+  choose: "select",
+  directories: "directory",
+  finding: "select",
+  find: "select",
+  lawyers: "lawyer",
+  listings: "profile",
+  listing: "profile",
+  matches: "match",
+  matching: "match",
+  named: "name",
+  names: "name",
+  naming: "name",
+  narrowed: "select",
+  narrowing: "select",
+  narrow: "select",
+  needed: "need",
+  needs: "need",
+  people: "source",
+  person: "source",
+  profiles: "profile",
+  recipients: "recipient",
+  roles: "recipient-type",
+  role: "recipient-type",
+  selecting: "select",
+  selected: "select",
+  select: "select",
+  sending: "send",
+  sends: "send",
+  someone: "source",
+  sources: "source",
+  types: "recipient-type",
+  type: "recipient-type",
+  visitors: "source",
+  visitor: "source",
+});
 const HUSHLINE_APP_VOICE_GUIDANCE = [
   "Use practical language from hushline.app: Hush Line is for anonymous, end-to-end encrypted contact and secure first contact, not broad marketing claims.",
   "Keep the message grounded in the people Hush Line serves, such as sources, journalists, lawyers, educators, developers, organizers, and trusted recipients when the screenshot supports that audience.",
@@ -606,7 +662,7 @@ function printHelp() {
       "",
       "Behavior:",
       "  - Reads audience context from Hush Line docs and ../hushline/AGENTS.md",
-      "  - Builds an eligible screenshot pool from the local curated hushline-screenshots set when available",
+      "  - Builds an eligible screenshot pool from the the bounded online screenshot cache",
       "  - Randomly preselects one screenshot after excluding recent repeats of the same screen",
       "  - Enforces hard cooldowns for repeated topic families, concepts, hooks, and CTA patterns",
       "  - Writes daily planning context and a Codex prompt to previous-posts/<archive-key>",
@@ -683,6 +739,48 @@ function sharedMessageTokenCount(left, right) {
   }
 
   return count;
+}
+
+function premiseText(entry) {
+  const social = entry.social && typeof entry.social === "object"
+    ? entry.social
+    : {};
+
+  return [
+    entry.headline,
+    entry.subtext,
+    entry.linkedin_copy || social.linkedin,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+function premiseTokens(entry) {
+  return uniqueTokens(premiseText(entry))
+    .map((token) => PREMISE_TOKEN_ALIASES[token] || token)
+    .filter((token) => !PREMISE_STOP_TOKENS.has(token));
+}
+
+function semanticPremiseSimilarity(left, right) {
+  const leftTokens = new Set(premiseTokens(left));
+  const rightTokens = new Set(premiseTokens(right));
+
+  if (leftTokens.size < 5 || rightTokens.size < 5) {
+    return 0;
+  }
+
+  let shared = 0;
+  for (const token of leftTokens) {
+    if (rightTokens.has(token)) {
+      shared += 1;
+    }
+  }
+
+  if (shared < 4) {
+    return 0;
+  }
+
+  return shared / Math.min(leftTokens.size, rightTokens.size);
 }
 
 function normalizeMessageLine(value) {
@@ -1489,8 +1587,11 @@ function filterCandidatesForArchiveHistory(candidates, archiveHistory, options =
     const identity = candidateRotationIdentity(candidate);
     return !identity || !rotation.used_identities.has(identity);
   });
+  const selectedCandidates = options.includeUsedIdentities
+    ? normalizedCandidates
+    : (rotationCandidates.length > 0 ? rotationCandidates : normalizedCandidates);
 
-  return (rotationCandidates.length > 0 ? rotationCandidates : normalizedCandidates)
+  return selectedCandidates
     .map((candidate) => ({
       ...candidate,
       rotation_sort_key: stableHash(
@@ -1503,13 +1604,13 @@ function filterCandidatesForArchiveHistory(candidates, archiveHistory, options =
     }));
 }
 
-function filterCandidatesForWeeklyCaps(candidates, archiveHistory, plannedDate) {
+function filterCandidatesForWeeklyCaps(candidates, archiveHistory, plannedDate, options = {}) {
   const weeklyUsage = summarizeWeeklyUsage(archiveHistory, plannedDate);
   let filtered = candidates.slice();
 
   if (weeklyUsage.admin_count >= 1) {
     filtered = filtered.filter((candidate) => candidate.audience_scope !== "admin-only");
-    if (filtered.length === 0) {
+    if (filtered.length === 0 && !options.allowEmpty) {
       throw new Error(
         `No eligible non-admin screenshot candidates remain for ${plannedDate}; weekly admin-only cap for ${weeklyUsage.week} is already full.`,
       );
@@ -1518,7 +1619,7 @@ function filterCandidatesForWeeklyCaps(candidates, archiveHistory, plannedDate) 
 
   if (weeklyUsage.dark_count >= 1) {
     filtered = filtered.filter((candidate) => candidate.theme !== "dark");
-    if (filtered.length === 0) {
+    if (filtered.length === 0 && !options.allowEmpty) {
       throw new Error(
         `No eligible light-mode screenshot candidates remain for ${plannedDate}; weekly dark-mode cap for ${weeklyUsage.week} is already full.`,
       );
@@ -1552,14 +1653,14 @@ function saturatedTopicViolation(candidate, archiveHistory) {
   };
 }
 
-function filterCandidatesForSaturatedTopics(candidates, archiveHistory, plannedDate) {
+function filterCandidatesForSaturatedTopics(candidates, archiveHistory, plannedDate, options = {}) {
   const evaluated = candidates.map((candidate) => ({
     ...candidate,
     saturated_topic_violation: saturatedTopicViolation(candidate, archiveHistory),
   }));
   const allowed = evaluated.filter((candidate) => !candidate.saturated_topic_violation);
 
-  if (allowed.length === 0 && evaluated.length > 0) {
+  if (allowed.length === 0 && evaluated.length > 0 && !options.allowEmpty) {
     const topics = Array.from(new Set(
       evaluated
         .map((candidate) => candidate.saturated_topic_violation?.topic_family)
@@ -1624,23 +1725,6 @@ function filterCandidatesForCooldowns(candidates, archiveHistory, cooldownPolicy
   }
 
   const allowed = evaluated.filter((candidate) => candidate.cooldown_violations.length === 0);
-
-  if (allowed.length === 0) {
-    const blockedFields = Array.from(
-      new Set(evaluated.flatMap((candidate) => candidate.cooldown_violations.map((violation) => violation.field))),
-    ).join(", ");
-
-    return evaluated
-      .map((candidate) => ({
-        ...candidate,
-        cooldown_exhaustion_fallback: true,
-        cooldown_exhaustion_reason: `All eligible screenshots violate cooldowns (${blockedFields || "none"}).`,
-      }))
-      .sort((left, right) => (
-        left.cooldown_violations.length - right.cooldown_violations.length ||
-        left.file.localeCompare(right.file)
-      ));
-  }
 
   return allowed;
 }
@@ -1728,6 +1812,45 @@ function readHushlineAgentExcerpt() {
   return excerptText(fs.readFileSync(filePath, "utf8"), 2600);
 }
 
+function applyCandidateFreshnessPolicy(
+  candidates,
+  archiveHistory,
+  plannedDate,
+  cooldownPolicy,
+  excludedScreenshots,
+) {
+  const weekEligibleCandidates = filterCandidatesForWeeklyCaps(
+    candidates,
+    archiveHistory,
+    plannedDate,
+    { allowEmpty: true },
+  );
+  const topicEligibleCandidates = filterCandidatesForSaturatedTopics(
+    weekEligibleCandidates,
+    archiveHistory,
+    plannedDate,
+    { allowEmpty: true },
+  );
+
+  return filterCandidatesForCooldowns(
+    topicEligibleCandidates,
+    archiveHistory,
+    cooldownPolicy,
+  ).filter((candidate) => !excludedScreenshots.has(candidate.file));
+}
+
+function buildFreshnessExpansionPolicy(cooldownPolicy) {
+  if (cooldownPolicy.allow_override) {
+    return cooldownPolicy;
+  }
+
+  return {
+    ...cooldownPolicy,
+    concept_key_posts: CONCEPT_REPEAT_HARD_LOOKBACK_POSTS,
+    topic_family_posts: TOPIC_REPEAT_HARD_LOOKBACK_POSTS,
+  };
+}
+
 function buildDailyContext(args) {
   const parsedDate = new Date(`${args.date}T12:00:00`);
   const week = formatIsoWeek(parsedDate);
@@ -1741,29 +1864,56 @@ function buildDailyContext(args) {
   const archiveHistory = loadArchiveHistory(args.archiveKey);
   const contentFormatSelection = chooseContentFormat(archiveHistory, args.date);
   const templateNames = listDailyTemplateNames();
-  const variedCandidates = filterCandidatesForArchiveHistory(
+  const rotatedCandidates = filterCandidatesForArchiveHistory(
     planningContext.candidate_screenshots,
     archiveHistory,
     { currentArchiveKey: args.archiveKey },
   );
-  const weekEligibleCandidates = filterCandidatesForWeeklyCaps(
-    variedCandidates,
+  let eligibleCandidates = applyCandidateFreshnessPolicy(
+    rotatedCandidates,
     archiveHistory,
     args.date,
-  );
-  const topicEligibleCandidates = filterCandidatesForSaturatedTopics(
-    weekEligibleCandidates,
-    archiveHistory,
-    args.date,
-  );
-  const cooldownEligibleCandidates = filterCandidatesForCooldowns(
-    topicEligibleCandidates,
-    archiveHistory,
     cooldownPolicy,
+    excludedScreenshots,
   );
-  const eligibleCandidates = cooldownEligibleCandidates.filter(
-    (candidate) => !excludedScreenshots.has(candidate.file),
-  );
+  let freshnessExpansion = null;
+  let effectiveCooldownPolicy = cooldownPolicy;
+
+  if (eligibleCandidates.length === 0) {
+    const expansionCooldownPolicy = buildFreshnessExpansionPolicy(cooldownPolicy);
+    const expandedCandidates = filterCandidatesForArchiveHistory(
+      planningContext.candidate_screenshots,
+      archiveHistory,
+      {
+        currentArchiveKey: args.archiveKey,
+        includeUsedIdentities: true,
+      },
+    );
+    eligibleCandidates = applyCandidateFreshnessPolicy(
+      expandedCandidates,
+      archiveHistory,
+      args.date,
+      expansionCooldownPolicy,
+      excludedScreenshots,
+    );
+
+    if (eligibleCandidates.length > 0) {
+      effectiveCooldownPolicy = expansionCooldownPolicy;
+      freshnessExpansion = {
+        candidate_count: eligibleCandidates.length,
+        concept_key_posts: expansionCooldownPolicy.concept_key_posts,
+        reason: "The strict rotation and preferred cooldowns had no eligible candidate, so selection expanded across older visuals while preserving hard recent-premise windows.",
+        topic_family_posts: expansionCooldownPolicy.topic_family_posts,
+      };
+    }
+  }
+
+  if (eligibleCandidates.length === 0) {
+    throw new Error(
+      `No fresh screenshot candidates remain for ${args.date}; refusing to repeat a recent topic or concept.`,
+    );
+  }
+
   const editorialIntentSelection = chooseSupportedEditorialIntent(
     archiveHistory,
     args.date,
@@ -1789,27 +1939,12 @@ function buildDailyContext(args) {
       },
     },
   );
-  const cooldownFallbackCandidates = selectedCandidates.filter(
-    (candidate) => candidate.cooldown_exhaustion_fallback,
-  );
-
   return {
     archive_key: args.archiveKey,
     audience_docs: planningContext.audience_docs,
     candidate_screenshots: selectedCandidates,
     content_format_selection: contentFormatSelection,
-    cooldown_policy: cooldownPolicy,
-    cooldown_exhaustion_fallback: cooldownFallbackCandidates.length > 0
-      ? {
-          candidate_count: cooldownFallbackCandidates.length,
-          reason: cooldownFallbackCandidates[0].cooldown_exhaustion_reason,
-          violated_fields: Array.from(
-            new Set(cooldownFallbackCandidates.flatMap(
-              (candidate) => candidate.cooldown_violations.map((violation) => violation.field),
-            )),
-          ).sort(),
-        }
-      : null,
+    cooldown_policy: effectiveCooldownPolicy,
     daily_posts_root: path.relative(REPO_ROOT, DAILY_POSTS_ROOT),
     date: args.date,
     dark_ratio: args.darkRatio,
@@ -1829,12 +1964,14 @@ function buildDailyContext(args) {
     editorial_intent: editorialIntentSelection.intent,
     editorial_intent_rejections: editorialIntentSelection.rejected_intents,
     excluded_screenshots: Array.from(excludedScreenshots),
+    freshness_expansion: freshnessExpansion,
     hushline_agent_context: readHushlineAgentExcerpt(),
     hushline_app_voice_guidance: HUSHLINE_APP_VOICE_GUIDANCE,
+    preferred_cooldown_policy: cooldownPolicy,
     recent_archive_history: archiveHistory,
     screenshot_rotation: selectedCandidate.screenshot_rotation,
-    visual_selection_reason: cooldownFallbackCandidates.length > 0
-      ? `${editorialIntentSelection.visual_selection_reason} Cooldown fallback was used because no fully fresh screenshot candidates remained.`
+    visual_selection_reason: freshnessExpansion
+      ? `${editorialIntentSelection.visual_selection_reason} ${freshnessExpansion.reason}`
       : editorialIntentSelection.visual_selection_reason,
     screenshot_captured_at: planningContext.screenshot_captured_at,
     screenshot_release: planningContext.screenshot_release,
@@ -1904,9 +2041,9 @@ function buildPromptPayload(context) {
       `Screenshot release from local latest folder: ${context.screenshot_release}`,
       `Screenshots captured at: ${context.screenshot_captured_at}`,
       `Hard cooldown policy: ${JSON.stringify(context.cooldown_policy || DEFAULT_COOLDOWN_POLICY)}`,
-      context.cooldown_exhaustion_fallback
-        ? `Cooldown exhaustion fallback: ${JSON.stringify(context.cooldown_exhaustion_fallback)}`
-        : "Cooldown exhaustion fallback: not used",
+      context.freshness_expansion
+        ? `Freshness expansion: ${JSON.stringify(context.freshness_expansion)}`
+        : "Freshness expansion: not needed",
       `Editorial critic threshold: ${context.editorial_critic?.threshold || EDITORIAL_CRITIC_THRESHOLD}`,
       `Required content format: ${context.content_format_selection?.selected_format?.id || "feature_benefit"}`,
       `Editorial intent: ${JSON.stringify(context.editorial_intent || {})}`,
@@ -1949,9 +2086,10 @@ function buildPromptPayload(context) {
       "- Use exactly the required content format and set `content_format` to that format id.",
       `- Check the prior ${ARCHIVE_LOOKBACK_DAYS} days of archived daily posts before you decide on the messaging angle.`,
       "- The candidates were preselected from a ranked pool after excluding recent repeats of the same screenshot, screen, feature family, and overused template types wherever possible.",
-      "- The candidate shortlist enforces topic-family and concept-key cooldowns when fresh candidates exist.",
-      "- If the current screenshot pool is exhausted, the shortlist may include least-bad cooldown fallback candidates; in that case, write a clearly fresh hook, value proposition, and CTA for the selected screenshot.",
+      "- The candidate shortlist enforces topic-family and concept-key cooldowns. It never falls back to a recent premise merely to fill the schedule.",
+      "- If unused screenshots were stale, selection may expand to an older visual only when its topic and concept remain fresh.",
       "- Opening hooks and CTA patterns are validated against recent archive cooldowns after drafting; choose a fresh hook and closing line.",
+      "- A different hook or format does not make a repeated premise fresh. Introduce a different user problem, decision, workflow stage, or concrete lesson.",
       "- A final editorial critic will score topic freshness, hook freshness, format novelty, audience specificity, concrete reader value, Hush Line relevance, CTA freshness, and safety/compliance before rendering.",
       "- Drafts below the critic threshold are rewritten once and then blocked if they still fail, so avoid generic or low-value copy on the first pass.",
       "- Let the selected editorial format shape the post structure, hook, CTA, and alt text. Do not write another generic screenshot tour.",
@@ -2136,6 +2274,29 @@ function validatePlan(modelPlan, context) {
     throw new Error(`Model selected screenshot outside shortlist: ${post.screenshot_file}`);
   }
 
+  const cooldownPolicy = context.cooldown_policy || DEFAULT_COOLDOWN_POLICY;
+  if (!cooldownPolicy.allow_override) {
+    const recentTopicMatch = recentArchiveEntries(
+      context.recent_archive_history || [],
+      TOPIC_REPEAT_HARD_LOOKBACK_POSTS,
+    ).find((entry) => entry.topic_family && entry.topic_family === candidate.topic_family);
+    if (recentTopicMatch) {
+      throw new Error(
+        `Selected topic family ${candidate.topic_family} repeats ${recentTopicMatch.archive_key} within the ${TOPIC_REPEAT_HARD_LOOKBACK_POSTS}-post hard freshness window.`,
+      );
+    }
+
+    const recentConceptMatch = recentArchiveEntries(
+      context.recent_archive_history || [],
+      CONCEPT_REPEAT_HARD_LOOKBACK_POSTS,
+    ).find((entry) => entry.concept_key && entry.concept_key === candidate.concept_key);
+    if (recentConceptMatch) {
+      throw new Error(
+        `Selected concept ${candidate.concept_key} repeats ${recentConceptMatch.archive_key} within the ${CONCEPT_REPEAT_HARD_LOOKBACK_POSTS}-post hard freshness window.`,
+      );
+    }
+  }
+
   const topicViolation = saturatedTopicViolation(candidate, context.recent_archive_history || []);
   if (topicViolation) {
     throw new Error(
@@ -2143,8 +2304,7 @@ function validatePlan(modelPlan, context) {
     );
   }
 
-  const cooldownPolicy = context.cooldown_policy || DEFAULT_COOLDOWN_POLICY;
-  if (!cooldownPolicy.allow_override && !candidate.cooldown_exhaustion_fallback) {
+  if (!cooldownPolicy.allow_override) {
     const violations = candidateCooldownViolations(
       candidate,
       context.recent_archive_history || [],
@@ -2226,6 +2386,10 @@ function validatePlan(modelPlan, context) {
   });
   const currentHookPattern = normalizePhrase(firstSentence(post.social.linkedin || currentMessageText));
   const currentCtaPattern = classifyCta(post.social.linkedin || currentMessageText);
+  const recentPremiseEntries = recentArchiveEntries(
+    context.recent_archive_history || [],
+    PREMISE_REPEAT_HARD_LOOKBACK_POSTS,
+  );
 
   if (!cooldownPolicy.allow_override && cooldownPolicy.hook_posts > 0 && currentHookPattern) {
     const matchingHook = recentArchiveEntries(
@@ -2267,10 +2431,19 @@ function validatePlan(modelPlan, context) {
       `${entry.headline} ${entry.subtext}`,
     );
     const bodyOverlap = sharedMessageTokenCount(currentMessageText, archivedMessageText);
+    const premiseSimilarity = recentPremiseEntries.includes(entry)
+      ? semanticPremiseSimilarity(post, entry)
+      : 0;
 
     if (matchingHeadline) {
       throw new Error(
         `Post headline for ${context.date} duplicates recent archive headline from ${entry.archive_key}.`,
+      );
+    }
+
+    if (premiseSimilarity >= PREMISE_SIMILARITY_THRESHOLD) {
+      throw new Error(
+        `Post premise for ${context.date} is too similar to recent archive ${entry.archive_key} (${premiseSimilarity.toFixed(2)} similarity).`,
       );
     }
 
@@ -2402,6 +2575,7 @@ module.exports = {
   planDay,
   renderDailyPlan,
   scoreEditorialCritic,
+  semanticPremiseSimilarity,
   selectCandidateShortlist,
   summarizeScreenshotRotation,
   validatePlan,

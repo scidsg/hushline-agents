@@ -20,6 +20,9 @@ GIT_EXECUTABLE = "/usr/bin/git"
 
 @pytest.fixture(autouse=True)
 def configured_report_defaults(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Synthetic repositories must not inherit developer signing keys or hooks.
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
     monkeypatch.delenv("HUSHLINE_MONTHLY_BOARD_REPORT_FROM", raising=False)
     monkeypatch.delenv("HUSHLINE_MONTHLY_BOARD_REPORT_TO", raising=False)
     monkeypatch.delenv("HUSHLINE_MONTHLY_BOARD_REPORT_REPOS", raising=False)

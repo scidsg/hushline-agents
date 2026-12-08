@@ -14,13 +14,14 @@ in their owning repositories.
 - `agents/`: all agent roles, operating instructions, scripts, tests, docs, and deploy
   templates owned by this repository.
 - `agents/product/code/`: Hush Line issue runner, bootstrap helper, log sanitizer,
-  runner dashboard, code-agent policy, operations docs, and tests.
+  private Hush Line-branded operations dashboard, code-agent policy, operations docs,
+  and tests.
 - `agents/product/reporting/`: weekly local runner reporting, monthly board reporting,
   launchd templates, and tests.
 - `agents/social/`: social agent package, launchd wrappers, Node planners/publishers,
   templates, assets, docs, tests, and LaunchAgent/LaunchDaemon templates.
-- `agents/sales/`: sales contact agent, launchd wrappers, deploy templates, tests, and
-  sales scoped operating instructions.
+- `agents/sales/`: outbound sales contact and inbound lead-screening agents, launchd
+  wrappers, deploy templates, tests, docs, and sales scoped operating instructions.
 - `agents/product/AGENTS*.md`: product scoped agent roles, including accessibility,
   QA, and security.
 - `agents/sales/AGENTS*.md`: sales scoped agent roles, including AE and SDR.

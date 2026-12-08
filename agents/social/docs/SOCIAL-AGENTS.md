@@ -16,11 +16,20 @@ Default sibling layout:
 parent/
   hushline-agents/
   hushline-social/
-  hushline-screenshots/
 ```
 
 Set `HUSHLINE_SOCIAL_REPO_DIR` when the social archive/env checkout is not a sibling of
-`hushline-agents`. Set `HUSHLINE_SCREENSHOTS_REPO_DIR` when screenshots are elsewhere.
+`hushline-agents`. Feature screenshots are fetched online from the published
+latest manifest before planning; a screenshots Git checkout is not used.
+Downloads replace `~/.cache/hushline/screenshots/latest`, configurable with
+`HUSHLINE_SCREENSHOT_CACHE_DIR`. `HUSHLINE_SCREENSHOTS_BASE_URL` overrides the
+published source for testing. Only fold screenshots are downloaded, with a
+64 MiB cache limit, 4 MiB per image, 256 images, and a 1 MiB manifest limit.
+Replacement is staged and old releases are removed. A failed download preserves
+the previous cache but stops the run; it does not silently publish stale images.
+The existing cache plus a replacement may temporarily use up to 128 MiB.
+Standalone planning commands require running `node agents/social/scripts/sync-latest-screenshots.js`
+first. Scheduled and manual agent wrappers do this automatically.
 
 ## Schedules
 
@@ -33,6 +42,21 @@ Default local-time launchd schedules:
 The scheduled posting agents plan and publish through one launchd job per content type.
 Direct manual runs do not apply randomized timing or weekly weekday selection unless
 `HUSHLINE_SOCIAL_RANDOMIZE_POST_WINDOW=1` is set.
+
+## Freshness and Archive Safety
+
+The feature planner fails closed when every screenshot candidate would repeat a recent
+topic or concept. If the unused-screenshot rotation is stale, it expands across older
+visuals and selects one only when the underlying topic and concept are still fresh. It
+does not publish a cooldown fallback merely to fill the schedule.
+
+Validation blocks repeated recent topics and concepts as well as paraphrased premises.
+A different hook, template, or content format is not sufficient when the reader
+problem, workflow decision, and lesson remain substantially the same.
+
+Published records must be committed to the configured `HUSHLINE_SOCIAL_REPO_DIR`.
+Automatic cleanup refuses to remove an unarchived `*-publication.json`; archive or
+recover that dated folder before starting another scheduled run.
 
 LinkedIn is always published first. Mastodon and Bluesky are optional secondary
 targets. Enable them with `HUSHLINE_SOCIAL_MASTODON_ENABLED=1` and
@@ -133,3 +157,19 @@ hushline-agents/logs/social/social-daily.log
   explicitly writes them elsewhere.
 - Do not commit `.env.launchd`, Codex transcripts, access tokens, private keys, or
   unsanitized runtime logs.
+
+### Recovering expired Codex authentication
+
+The feature runner uses `CODEX_HOME=/Users/scidsg/.codex-hushline-agents` in
+the installed launchd configuration. A normal terminal login may use a different
+credential cache. For an expired or revoked refresh token, sign in using the
+runner's home: `env CODEX_HOME=/Users/scidsg/.codex-hushline-agents codex login`.
+Use the configured home and service user if your installation differs.
+`codex login status` reports the stored login method; it does not prove a request
+will authenticate successfully. Never paste authentication files into logs or tickets.
+
+The planner stops on terminal authentication errors without repeating the prompt
+or retrying. The outer connection retry also rejects these errors, even when the
+transcript includes “failed to connect to websocket.” Ordinary network failures
+retain their retry behavior. Verify authentication before manually rerunning a
+publishing wrapper; that wrapper publishes content.

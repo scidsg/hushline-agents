@@ -26,6 +26,7 @@ const {
   rankEditorialIntents,
   refreshDailyContextArchiveHistory,
   scoreEditorialCritic,
+  semanticPremiseSimilarity,
   selectCandidateShortlist,
   summarizeScreenshotRotation,
   validatePlan,
@@ -284,7 +285,7 @@ test("refreshDailyContextArchiveHistory merges newer live archive history before
         }),
         refreshedContext,
       ),
-      /uses saturated topic family conversation-thread/,
+      /repeats .* within the 2-post hard freshness window/,
     );
   } finally {
     fs.rmSync(liveArchiveDir, { force: true, recursive: true });
@@ -330,7 +331,7 @@ test("scoreEditorialCritic respects disabled hook and CTA cooldowns", () => {
         archive_key: "2026-03-19",
         cta_pattern: "learn_more",
         hook_pattern: "sources can verify trust signals before sending a tip",
-        linkedin_copy: "Sources can verify trust signals before sending a tip. Learn more at https://hushline.app/.",
+        linkedin_copy: "An archived note about exporting account records before deletion.",
       },
     ],
   });
@@ -495,17 +496,15 @@ test("chooseSupportedEditorialIntent can fall through after excluded screenshots
   assert.ok(selection.rejected_intents.some((intent) => intent.audience_scope === "public"));
 });
 
-test("selectCandidateShortlist preserves selected audience during cooldown fallback", () => {
+test("selectCandidateShortlist preserves the selected audience across ranked candidates", () => {
   const archiveHistory = [
     { archive_key: "2026-05-18", audience_scope: "public", date: "2026-05-18" },
     { archive_key: "2026-05-19", audience_scope: "public", date: "2026-05-19" },
   ];
-  const fallbackCandidates = [
+  const rankedCandidates = [
     {
       audience_scope: "public",
       content_key: "guest-directory-verified",
-      cooldown_exhaustion_fallback: true,
-      cooldown_violations: [{ field: "concept_key" }],
       file: "public-lowest-violation.png",
       history_stats: { novelty_penalty: 0 },
       rotation_sort_key: 0,
@@ -515,8 +514,6 @@ test("selectCandidateShortlist preserves selected audience during cooldown fallb
     {
       audience_scope: "recipient-shared",
       content_key: "auth-inbox-detail",
-      cooldown_exhaustion_fallback: true,
-      cooldown_violations: [{ field: "topic_family" }, { field: "concept_key" }],
       file: "recipient-supported-a.png",
       history_stats: { novelty_penalty: 0 },
       rotation_sort_key: 1,
@@ -526,8 +523,6 @@ test("selectCandidateShortlist preserves selected audience during cooldown fallb
     {
       audience_scope: "recipient-shared",
       content_key: "auth-settings-notifications",
-      cooldown_exhaustion_fallback: true,
-      cooldown_violations: [{ field: "topic_family" }, { field: "concept_key" }],
       file: "recipient-supported-b.png",
       history_stats: { novelty_penalty: 0 },
       rotation_sort_key: 2,
@@ -541,7 +536,7 @@ test("selectCandidateShortlist preserves selected audience during cooldown fallb
     {
       selected_format: CONTENT_FORMATS.find((format) => format.id === "feature_benefit"),
     },
-    fallbackCandidates,
+    rankedCandidates,
   );
 
   const shortlist = selectCandidateShortlist(
@@ -817,6 +812,58 @@ test("filterCandidatesForArchiveHistory keeps unused screenshots in the current 
   );
 });
 
+test("freshness expansion can reuse an older visual instead of repeating a stale topic", () => {
+  const archiveHistory = [
+    {
+      archive_key: "2026-03-18",
+      concept_key: "settings-encryption",
+      screenshot_file: "artvandelay/auth-artvandelay-settings-encryption-desktop-light-fold.png",
+      topic_family: "encryption",
+    },
+    {
+      archive_key: "2026-03-19",
+      concept_key: "directory-verified",
+      screenshot_file: "guest/guest-directory-verified-mobile-light-fold.png",
+      topic_family: "directory",
+    },
+  ];
+  const candidates = [
+    {
+      concept_key: "settings-encryption",
+      content_key: "auth-artvandelay-settings-encryption",
+      file: "artvandelay/auth-artvandelay-settings-encryption-desktop-light-fold.png",
+      topic_family: "encryption",
+    },
+    {
+      concept_key: "directory-verified",
+      content_key: "guest-directory-verified",
+      file: "guest/guest-directory-verified-desktop-light-fold.png",
+      topic_family: "directory",
+    },
+  ];
+  const rotated = filterCandidatesForArchiveHistory(candidates, archiveHistory, {
+    currentArchiveKey: "2026-03-20",
+  });
+  const expanded = filterCandidatesForArchiveHistory(candidates, archiveHistory, {
+    currentArchiveKey: "2026-03-20",
+    includeUsedIdentities: true,
+  });
+  const strictPolicy = buildCooldownPolicy({
+    concept_key_posts: 1,
+    topic_family_posts: 1,
+  });
+
+  assert.deepEqual(
+    filterCandidatesForCooldowns(rotated, archiveHistory, strictPolicy),
+    [],
+  );
+  assert.deepEqual(
+    filterCandidatesForCooldowns(expanded, archiveHistory, strictPolicy)
+      .map((candidate) => candidate.content_key),
+    ["auth-artvandelay-settings-encryption"],
+  );
+});
+
 test("filterCandidatesForArchiveHistory starts a new shuffled cycle after all screenshots are used", () => {
   const archiveHistory = [
     {
@@ -994,7 +1041,7 @@ test("filterCandidatesForCooldowns blocks recent topic and concept repeats", () 
   );
 });
 
-test("filterCandidatesForCooldowns returns fallback candidates when every candidate violates cooldowns", () => {
+test("filterCandidatesForCooldowns fails closed when every candidate violates cooldowns", () => {
   const filtered = filterCandidatesForCooldowns(
     [
       {
@@ -1017,13 +1064,7 @@ test("filterCandidatesForCooldowns returns fallback candidates when every candid
     }),
   );
 
-  assert.equal(filtered.length, 1);
-  assert.equal(filtered[0].cooldown_exhaustion_fallback, true);
-  assert.match(filtered[0].cooldown_exhaustion_reason, /All eligible screenshots violate cooldowns/);
-  assert.deepEqual(
-    filtered[0].cooldown_violations.map((violation) => violation.field),
-    ["topic_family", "concept_key"],
-  );
+  assert.deepEqual(filtered, []);
 });
 
 test("filterCandidatesForCooldowns preserves blocked candidates with an explicit override", () => {
@@ -1108,7 +1149,7 @@ test("filterCandidatesForSaturatedTopics fails closed when only chat candidates 
   );
 });
 
-test("validatePlan allows screenshot cooldown fallback candidates", () => {
+test("validatePlan rejects stale screenshot fallback candidates", () => {
   const context = buildContext({
     candidate_screenshots: [
       {
@@ -1149,22 +1190,90 @@ test("validatePlan allows screenshot cooldown fallback candidates", () => {
     ],
   });
 
-  const validated = validatePlan(
-    buildModelPlan({
-      post: {
-        ...buildModelPlan().post,
-        social: {
-          bluesky: "A verified directory gives sources one more check before first contact. Learn more at https://hushline.app/.",
-          linkedin: "A verified directory gives sources one more check before first contact.\n\nHush Line shows verified recipients before someone sends a sensitive message.\n\nLearn more at https://hushline.app/.",
-          mastodon: "A verified directory gives sources one more check before first contact. Learn more at https://hushline.app/.",
+  assert.throws(
+    () => validatePlan(
+      buildModelPlan({
+        post: {
+          ...buildModelPlan().post,
+          social: {
+            bluesky: "A verified directory gives sources one more check before first contact. Learn more at https://hushline.app/.",
+            linkedin: "A verified directory gives sources one more check before first contact.\n\nHush Line shows verified recipients before someone sends a sensitive message.\n\nLearn more at https://hushline.app/.",
+            mastodon: "A verified directory gives sources one more check before first contact. Learn more at https://hushline.app/.",
+          },
         },
-      },
-    }),
-    context,
+      }),
+      context,
+    ),
+    /repeats 2026-03-19 within the 2-post hard freshness window/,
   );
+});
 
-  assert.equal(validated.post.screenshot_file, "guest/guest-directory-verified-desktop-light-fold.png");
-  assert.equal(validated.critic.passed, true);
+test("semanticPremiseSimilarity recognizes recipient-role paraphrases", () => {
+  const july21 = {
+    headline: "Find the recipient type first",
+    linkedin_copy: "Some visitors know the role they need before they know a name. The Hush Line Directory separates recipient types. Use the Directory to find the recipient type first.",
+    subtext: "Move from a recipient category to a profile.",
+  };
+  const july23 = {
+    headline: "Find a recipient by role",
+    linkedin_copy: "Sometimes the hard part is naming the best recipient type. The public Hush Line Directory helps visitors find recipient roles and profile context. Choose the role that matches the issue.",
+    subtext: "Begin with a recipient type and continue to a matching profile.",
+  };
+
+  assert.equal(semanticPremiseSimilarity(july21, july23) >= 0.4, true);
+});
+
+test("validatePlan rejects a paraphrased recent premise even when metadata differs", () => {
+  const context = buildContext({
+    candidate_screenshots: [
+      {
+        audience_scope: "public",
+        concept_key: "recipient-discovery",
+        content_key: "guest-directory-verified",
+        copy_brief: "Write for public visitors.",
+        file: "guest/guest-directory-verified-desktop-light-fold.png",
+        matched_pull_requests: [],
+        topic_family: "recipient-discovery",
+        theme: "light",
+        title: "Recipient discovery",
+        viewport: "desktop",
+      },
+    ],
+    cooldown_policy: buildCooldownPolicy({
+      allow_override: true,
+      concept_key_posts: 0,
+      cta_posts: 0,
+      hook_posts: 0,
+      topic_family_posts: 0,
+    }),
+    recent_archive_history: [
+      {
+        archive_key: "2026-03-19",
+        concept_key: "directory-verified",
+        headline: "Find the recipient type first",
+        linkedin_copy: "Some visitors know the role they need before they know a name. The Hush Line Directory separates recipient types. Use the Directory to find the recipient type first.",
+        subtext: "Move from a recipient category to a profile.",
+        topic_family: "directory",
+      },
+    ],
+  });
+  const plan = buildModelPlan({
+    post: {
+      ...buildModelPlan().post,
+      headline: "Find a recipient by role",
+      social: {
+        bluesky: "Choose a recipient role before a name.",
+        linkedin: "Sometimes the hard part is naming the best recipient type. The public Hush Line Directory helps visitors find recipient roles and profile context. Choose the role that matches the issue.",
+        mastodon: "Choose a recipient role and review the profile context.",
+      },
+      subtext: "Begin with a recipient type and continue to a matching profile.",
+    },
+  });
+
+  assert.throws(
+    () => validatePlan(plan, context),
+    /Post premise .* is too similar to recent archive 2026-03-19/,
+  );
 });
 
 test("validatePlan rejects repeated hooks and CTA patterns inside cooldown windows", () => {
@@ -1228,6 +1337,7 @@ test("validatePlan rejects a repeated CTA when the hook is fresh", () => {
 test("validatePlan rejects messaging that duplicates a recent archive angle", () => {
   const context = buildContext({
     cooldown_policy: buildCooldownPolicy({
+      allow_override: true,
       concept_key_posts: 0,
       cta_posts: 0,
       hook_posts: 0,
@@ -1253,6 +1363,9 @@ test("validatePlan rejects messaging that duplicates a recent archive angle", ()
 
 test("validatePlan rejects repeated conversation-thread topic even with a different screenshot", () => {
   const context = buildContext({
+    cooldown_policy: buildCooldownPolicy({
+      allow_override: true,
+    }),
     candidate_screenshots: [
       {
         audience_scope: "recipient-shared",
