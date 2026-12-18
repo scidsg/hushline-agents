@@ -9,8 +9,16 @@ cd "$(dirname "$0")"
 [[ $(pwd -P) == "$root/"* ]] || exit 72
 runtime="$root/security-runs/runtime"
 mkdir -p "$runtime/security" "$HOME/Library/LaunchAgents"
-install -m 600 ../AGENTS.SEC.md "$runtime/"
-install -m 600 run.sh fix.md review.md "$runtime/security/"
+roles="$HOME/Desktop/AGENTS"
+mkdir -p "$roles/Security"
+for pair in '../AGENTS.SEC.md Policy' 'fix.md Fixer' 'review.md Reviewer'; do
+  dest="$roles/Security/${pair#* }.md"
+  if [[ ! -e $dest ]]; then install -m 600 "${pair%% *}" "$dest"; fi
+done
+if [[ ! -e "$roles/Shared.md" ]]; then
+  echo '# Hush Line shared guidance' > "$roles/Shared.md"
+fi
+install -m 600 run.sh "$runtime/security/"
 domain="gui/$(id -u)"
 for role in fix review; do
   hour=6

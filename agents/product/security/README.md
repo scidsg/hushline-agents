@@ -3,9 +3,12 @@
 The Mac runs two separate Codex sessions against fresh copies of scidsg/hushline.
 Run `bash agents/product/security/install.sh` from the external agents checkout on
 the provisioned runner. It uses the existing storage guard, GitHub CLI, SSH agent,
-Codex desktop runtime, jq and GNU timeout. The installer copies policy and scripts
-to the external security-runs/runtime directory and registers two per-user jobs.
-Reinstall after policy or script updates. Unload idle jobs before changing schedules.
+Codex desktop runtime, jq and GNU timeout. The installer registers two per-user jobs and installs the runner in
+the external security-runs/runtime directory. It initializes missing Markdown
+files under ~/Desktop/AGENTS. Each run reads Shared.md, Security/Policy.md and
+Security/Fixer.md or Security/Reviewer.md directly. Existing local edits survive
+reinstallation. Repository Markdown supplies initial defaults only.
+Reinstall after script changes. Unload idle jobs before changing schedules.
 The account must be logged in with the configured storage mounted.
 
 * 06:00 local time. The fixer checks main, CI, GitHub alerts and current advisories.
