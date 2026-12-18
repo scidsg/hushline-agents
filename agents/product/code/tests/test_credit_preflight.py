@@ -12,6 +12,10 @@ from test_code_agent import RUNNER_SCRIPT, _run_bash
     [
         ({"hasCredits": True, "balance": "946.6"}, {}, 0),
         ({"unlimited": True}, {}, 0),
+        ({"hasCredits": True, "balance": "50"}, {"individualLimit": {"remainingPercent": 1}}, 0),
+        ({"hasCredits": True, "balance": "50"}, {"individualLimit": {"remainingPercent": 0}}, 1),
+        ({"unlimited": True}, {"individualLimit": {"remainingPercent": 0}}, 1),
+        ({"unlimited": True}, {"individualLimit": {"remainingPercent": "invalid"}}, 1),
         ({"hasCredits": False, "balance": "0"}, {}, 1),
         ({"hasCredits": True, "balance": "0"}, {}, 1),
         ({"hasCredits": True, "balance": "invalid"}, {}, 1),

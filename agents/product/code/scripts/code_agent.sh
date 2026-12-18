@@ -322,8 +322,11 @@ const limits = root.rateLimitsByLimitId?.codex || root.rateLimits || root;
 const reachedType = limits.rateLimitReachedType || "null";
 const credits = limits.credits || {};
 const balance = Number(credits.balance);
+const remaining = limits.individualLimit?.remainingPercent;
+const individualAllowed = limits.individualLimit == null ||
+  (Number.isFinite(remaining) && remaining > 0 && remaining <= 100);
 const usable = ["null", "primary", "rate_limit_reached"].includes(reachedType) &&
-  limits.spendControlReached !== true && limits.individualLimit == null &&
+  limits.spendControlReached !== true && individualAllowed &&
   (credits.unlimited === true ||
     (credits.hasCredits === true && Number.isFinite(balance) && balance > 0));
 process.exit(usable ? 0 : 1);
