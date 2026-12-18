@@ -5149,6 +5149,17 @@ process_dependabot_pr() {
     return 1
   fi
   if (( DEPENDABOT_REBASE_HAS_CHANGES == 0 )); then
+    # A failed commit count is not proof that the update already landed.
+    local base_oid="" current_refs=""
+    base_oid="$(git rev-parse --verify "origin/${BASE_BRANCH}")" || return 1
+    [[ "$DEPENDABOT_REBASED_HEAD_OID" == "$base_oid" ]] || return 1
+    current_refs="$(gh pr view "$pr_number" --repo "$REPO_SLUG" \
+      --json state,headRefOid,baseRefOid --jq '[.state,.headRefOid,.baseRefOid] | join(" ")')" || return 1
+    if [[ "$current_refs" != "OPEN $expected_head_oid $base_oid" ]]; then
+      echo "Dependabot PR #${pr_number} changed during rebase. Deferring closure." >&2
+      return 1
+    fi
+    gh pr close "$pr_number" --repo "$REPO_SLUG" || return 1
     return 0
   fi
 

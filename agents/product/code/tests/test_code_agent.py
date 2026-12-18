@@ -6743,3 +6743,38 @@ process_dependabot_pr 2483 update dependabot/test {original} https://example.tes
         assert "merge-policy" not in log
         if outcome != "push-fail":
             assert log == ["validated"]
+
+
+@pytest.mark.parametrize("state", ["obsolete", "head-moved", "base-moved", "count-error"])
+def test_close_dependabot_only_for_confirmed_empty_rebase(state: str) -> None:
+    head = "new" if state == "head-moved" else "original"
+    base = "new" if state == "base-moved" else "base"
+    result = _run_bash(
+        f"""
+source {shlex.quote(str(RUNNER_SCRIPT))}
+BASE_BRANCH=main
+REPO_SLUG=scidsg/hushline
+run_step() {{ :; }}
+git() {{
+  case "$1" in
+    ls-remote) echo original ;;
+    rev-parse) echo base ;;
+    *) return 98 ;;
+  esac
+}}
+rebase_dependabot_pr_onto_current_base() {{
+  DEPENDABOT_REBASE_HAS_CHANGES=0
+  DEPENDABOT_REBASED_HEAD_OID={"other" if state == "count-error" else "base"}
+}}
+gh() {{
+  case "$2" in
+    view) echo OPEN {head} {base} ;;
+    close) echo "closed $3" ;;
+    *) return 98 ;;
+  esac
+}}
+process_dependabot_pr 2483 update dependabot/test original https://example.test/2483 '[]'
+"""
+    )
+    assert ("closed 2483" in result.stdout) == (state == "obsolete")
+    assert (result.returncode == 0) == (state == "obsolete"), result.stderr
