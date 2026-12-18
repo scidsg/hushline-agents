@@ -11,17 +11,22 @@ runtime="$root/security-runs/runtime"
 mkdir -p "$runtime/security" "$HOME/Library/LaunchAgents"
 roles="$HOME/Desktop/AGENTS"
 mkdir -p "$roles/Security"
-for pair in '../AGENTS.SEC.md Policy' 'fix.md Fixer' 'review.md Reviewer'; do
+for pair in '../AGENTS.SEC.md Policy' 'fix.md Fixer' 'review.md Reviewer' 'red.md Red Team' 'blue.md Blue Team'; do
   dest="$roles/Security/${pair#* }.md"
   if [[ ! -e $dest ]]; then install -m 600 "${pair%% *}" "$dest"; fi
 done
 if [[ ! -e "$roles/Shared.md" ]]; then
   echo '# Hush Line shared guidance' > "$roles/Shared.md"
 fi
-install -m 600 run.sh "$runtime/security/"
+for script in exercise.sh run.sh; do
+  install -m 600 "$script" "$runtime/security/$script.new"
+  mv "$runtime/security/$script.new" "$runtime/security/$script"
+done
 domain="gui/$(id -u)"
-for role in fix review; do
+for role in red blue fix review; do
   hour=6
+  if [[ $role == red ]]; then hour=1; fi
+  if [[ $role == blue ]]; then hour=3; fi
   if [[ $role == review ]]; then hour=8; fi
   label="org.scidsg.hushline-security-$role"
   plist="$HOME/Library/LaunchAgents/$label.plist"
