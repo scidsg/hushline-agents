@@ -151,6 +151,7 @@ on run argv
   set bodyPath to item 4 of argv
   set originalMessagePath to item 5 of argv
   set messageBody to read POSIX file bodyPath as «class utf8»
+  set originalFile to POSIX file originalMessagePath
 
   if length of messageBody is 0 then
     error "Refusing to send a qualified lead with an empty executive summary"
@@ -201,7 +202,6 @@ on run argv
         "Date: " & (date received of sourceMessage as text) & return & ¬
         "Subject: " & sourceSubject & return & return & originalBody
 
-      set originalFile to POSIX file originalMessagePath
       set originalFileHandle to missing value
       try
         set originalFileHandle to open for access originalFile with write permission
@@ -209,6 +209,7 @@ on run argv
         write (source of sourceMessage as text) to originalFileHandle as «class utf8»
         close access originalFileHandle
         set originalFileHandle to missing value
+        tell current application to set originalFileAlias to originalFile as alias
       on error writeErrorMessage number writeErrorNumber
         if originalFileHandle is not missing value then
           try
@@ -230,7 +231,7 @@ on run argv
           set sender to fromAddress
           make new to recipient at end of to recipients with properties ¬
             {address:recipientAddress}
-          make new attachment with properties {file name:(originalFile as alias)} ¬
+          make new attachment with properties {file name:originalFileAlias} ¬
             at after the last paragraph
         end tell
         delay 2
