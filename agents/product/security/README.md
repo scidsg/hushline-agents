@@ -14,7 +14,12 @@ The account must be logged in with the configured storage mounted.
 * 01:00 local time. Red Team runs existing regression tests from current main in
   disposable Docker containers on the local Colima daemon. The test environment
   uses a private internal network, temporary storage and no host ports or mounts.
-  Source fetch and analysis happen separately from offline test execution.
+  Source fetch, dependency staging and model analysis happen separately from
+  offline test execution. The runner caches the OpenPGP tarball from npm and
+  verifies its SHA-512 against the tested commit’s package-lock.json on each run.
+  Only the committed tree and verified package enter the app container.
+  The suite uses the project’s Flask test client and excludes external-network
+  tests. It does not establish browser or production security.
   Requires cached hushline-app:latest with matching poetry.lock and
   postgres:16.4-alpine3.20. A mismatch blocks tests until a trusted image refresh.
   Inspect the per-run pytest.log and outcome for actual results.

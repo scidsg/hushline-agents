@@ -14,6 +14,23 @@ if [[ "$actual" != "$expected" ]]; then
   echo "INCOMPLETE: local image dependencies differ from the requested lockfile"
   exit 78
 fi
+# Stage the single JS dependency before starting the isolated network.
+# Check its pinned digest on every use. No package scripts run on the host.
+lock=$(git show "$sha:package-lock.json" | (cd /var/empty && jq -er '.packages["node_modules/openpgp"] | select(.name=="@protontech/openpgp") | [.version,.integrity] | @tsv'))
+version=${lock%%$'\t'*}
+digest=${lock#*$'\t'}
+[[ $version =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]] || exit 78
+cache="/Volumes/Storage B/hushline-dev/projects/security-runs/dependencies"
+mkdir -p "$cache"
+package="$cache/openpgp-$version.tgz"
+if [[ ! -f $package ]]; then
+  curl --max-time 90 -fsS "https://registry.npmjs.org/@protontech/openpgp/-/openpgp-$version.tgz" -o "$package.$name"
+  mv "$package.$name" "$package"
+fi
+if [[ "sha512-$(openssl dgst -sha512 -binary < "$package" | openssl base64 -A)" != "$digest" ]]; then
+  echo "INCOMPLETE: OpenPGP package integrity mismatch"
+  exit 78
+fi
 docker network create --internal --opt com.docker.network.bridge.gateway_mode_ipv4=isolated "$name" >/dev/null
 cleanup() {
   docker rm -fv "$name-app" "$name-db" >/dev/null 2>&1 || true
@@ -24,7 +41,7 @@ trap 'exit 130' INT TERM
 docker run --pull=never --rm -d --name "$name-db" --network "$name" --network-alias postgres \
   --tmpfs /var/lib/postgresql/data:size=512m --memory=768m --cpus=1 \
   -e POSTGRES_USER=hushline -e POSTGRES_PASSWORD=hushline -e POSTGRES_DB=hushline "$pg" >/dev/null
-git archive "$sha" | timeout -k 10 1200 docker run --pull=never --rm -i --name "$name-app" \
+git archive --add-file="$package" "$sha" | timeout -k 10 1200 docker run --pull=never --rm -i --name "$name-app" \
   --network "$name" --read-only --tmpfs /tmp:size=256m --tmpfs /app:size=256m \
   --cap-drop ALL --security-opt no-new-privileges --pids-limit 256 --memory=1536m --cpus=2 \
   -e FLASK_ENV=development -e IS_DOCKER=1 -e ALIAS_MODE=always -e FIELDS_MODE=always \
@@ -34,6 +51,9 @@ git archive "$sha" | timeout -k 10 1200 docker run --pull=never --rm -i --name "
   --entrypoint /bin/sh "$app" -ec '
     cd /app
     tar --no-same-owner -xf -
+    mkdir -p node_modules/openpgp
+    tar -xzf openpgp-*.tgz --strip-components=1 --no-same-owner -C node_modules/openpgp
+    node -e "require(\"openpgp\")"
     set -- /root/.cache/pypoetry/virtualenvs/hushline-*/bin/python
     export SECRET_KEY=$(python -c "import secrets; print(secrets.token_hex(32))")
     export ENCRYPTION_KEY=$(python -c "import secrets; print(secrets.token_urlsafe(32)+chr(61))")

@@ -46,6 +46,9 @@ def test_offline_regressions() -> None:
     assert "trap cleanup EXIT" in exercise
     assert "--cap-drop ALL" in exercise
     assert "poetry.lock" in exercise
+    assert "package-lock.json" in exercise
+    assert exercise.index("openssl dgst -sha512") < exercise.index("git archive")
+    assert "tests/test_pqc.py" in exercise
     for forbidden in ("--publish", "--privileged", "--network host", "--volume", "docker.sock:"):
         assert forbidden not in exercise
 
