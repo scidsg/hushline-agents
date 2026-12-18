@@ -5,7 +5,7 @@ import json
 import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -487,6 +487,7 @@ def test_launchd_and_tailscale_assets_keep_backend_private() -> None:
 
     assert "run_runner_dashboard.sh" in plist
     assert "<key>KeepAlive</key>" in plist
+    assert "$HOME/.local/hushline-runtime/bin:" in run_script
     assert "resolve_runner_dashboard_host" in run_script
     assert '--host "127.0.0.1"' in run_script
     assert '--host "$HOST"' in run_script
@@ -504,8 +505,87 @@ def test_launchd_and_tailscale_assets_keep_backend_private() -> None:
 def test_server_rejects_non_loopback_bind(tmp_path: Path) -> None:
     runner = load_runner()
 
-    with pytest.raises(ValueError, match="loopback or a Tailscale"):
+    with pytest.raises(ValueError, match="loopback"):
         runner.serve(tmp_path, tmp_path, "0.0.0.0", 8765)  # noqa: S104 - rejection test.
+
+
+@pytest.mark.parametrize(
+    ("exit_line", "expected"),
+    [
+        ("78: EX_CONFIG", 78),
+        ("75: EX_TEMPFAIL", 75),
+        ("0", 0),
+        ("1", 1),
+        ("(never exited)", None),
+    ],
+)
+def test_launchctl_symbolic_exit_codes(
+    monkeypatch: pytest.MonkeyPatch, exit_line: str, expected: int | None
+) -> None:
+    runner = load_runner()
+
+    monkeypatch.setattr(
+        runner.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(
+            returncode=0,
+            stdout=f"state = not running\nlast exit code = {exit_line}\nruns = 3\n",
+        ),
+    )
+    result = runner.read_launchctl("example")
+    assert result.exit_code == expected
+    assert result.runs == 3
+
+
+def test_never_run_service_does_not_report_historical_failure(tmp_path: Path) -> None:
+    runner = load_runner()
+    path = tmp_path / "old.log"
+    write_log(path, "Error: old failure\n")
+    spec = runner.RunnerSpec("social", "Social", "Social", "example", "Daily", (path,))
+    result = runner.runner_status(
+        spec, lambda _: runner.LaunchctlSignal(True, "not running", None, 0)
+    )
+    assert result["status"] == "warning"
+    assert "Awaiting first run" in result["action"]
+
+
+def test_no_completion_does_not_report_success(tmp_path: Path) -> None:
+    runner = load_runner()
+    spec = runner.RunnerSpec("mail", "Mail", "Engineering", "example", "Daily", ())
+    result = runner.runner_status(
+        spec, lambda _: runner.LaunchctlSignal(True, "not running", None, 1)
+    )
+    assert result["status"] == "warning"
+    assert result["action"] == "No completed action observed"
+
+
+def test_internal_service_logs_preferred_when_present(tmp_path: Path) -> None:
+    runner = load_runner()
+    log = tmp_path / ".local/state/hushline-headless/com.hushline.mail-command-agent.stdout.log"
+    write_log(log, "Mail command scan complete\n")
+    spec = next(item for item in runner.runner_specs(tmp_path, tmp_path) if item.key == "mail")
+    assert log in spec.log_paths
+
+
+@pytest.mark.parametrize(
+    ("host", "allowed"),
+    [
+        ("localhost", True),
+        ("127.0.0.1", True),
+        ("::1", True),
+        ("100.64.0.1", True),
+        ("100.127.255.254", True),
+        ("100.63.255.255", False),
+        ("100.128.0.0", False),
+        ("0.0.0.0", False),  # noqa: S104 - rejection test.
+        ("::", False),
+        ("192.168.1.1", False),
+        ("8.8.8.8", False),
+        ("example.com", False),
+    ],
+)
+def test_dashboard_bind_address_allowlist(host: str, allowed: bool) -> None:
+    assert load_runner().bind_host_is_private(host) is allowed
 
 
 def test_server_accepts_only_loopback_or_tailscale_addresses() -> None:

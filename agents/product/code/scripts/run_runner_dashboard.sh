@@ -7,7 +7,7 @@ PORT="${HUSHLINE_RUNNER_DASHBOARD_PORT:-8765}"
 
 source "$SCRIPT_DIR/lib/runner-dashboard-network.sh"
 
-export PATH="/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
+export PATH="$HOME/.local/hushline-runtime/bin:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin:${PATH:-}"
 HOST="$(resolve_runner_dashboard_host)"
 
 exec python3 \
